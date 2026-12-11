@@ -170,9 +170,9 @@ async function api(request:Request,env:Env,path:string) {
     const body=await request.json().catch(()=>null) as {password?:string}|null;
     if(!body||typeof body.password!=="string"||!env.DASHBOARD_PASSWORD||body.password!==env.DASHBOARD_PASSWORD) return json({error:"Incorrect password or dashboard password is not configured."},401);
     const expiry=String(Date.now()+7*24*60*60*1000);
-    return new Response(JSON.stringify({authenticated:true}),{headers:{"content-type":"application/json","set-cookie":sessionCookie(expiry+"."+await sign(expiry,env.SESSION_SECRET),604800)});
+    return new Response(JSON.stringify({authenticated:true}),{headers:{"content-type":"application/json","set-cookie":sessionCookie(expiry+"."+await sign(expiry,env.SESSION_SECRET),604800)}});
   }
-  if(path==="/api/session"&&request.method==="DELETE") return new Response(JSON.stringify({authenticated:false}),{headers:{"content-type":"application/json","set-cookie":sessionCookie("",0)});
+  if(path==="/api/session"&&request.method==="DELETE") return new Response(JSON.stringify({authenticated:false}),{headers:{"content-type":"application/json","set-cookie":sessionCookie("",0)}});
   if(!await session(request,env)) return json({error:"Authentication required."},401);
   if(path==="/api/documents"&&request.method==="GET") {
     const rows=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,error_message,created_at FROM documents ORDER BY created_at DESC LIMIT 100").all();
