@@ -42,8 +42,13 @@ The schema enables pgvector, PostgreSQL full-text search, and a hybrid retrieval
 | `OPENAI_API_KEY` | API key used for embeddings |
 | `EMBEDDING_MODEL` | `text-embedding-3-small` |
 | `INGESTION_SECRET` | Long random shared secret |
+| `DASHBOARD_PASSWORD` | Strong private dashboard password |
+| `WORKER_API_URL` | Worker origin, e.g. `https://contextforge-mcp.example.workers.dev` |
+| `WORKER_ADMIN_API_KEY` | Same value as Worker `ADMIN_API_KEY` |
 
 Do not prefix any of these secrets with `NEXT_PUBLIC_`.
+
+The dashboard now includes a password-protected sign-in, a document library, collection field, and file upload UI. Its server-side API routes proxy uploads to the Worker; the Worker admin key is never sent to the browser. Set `DASHBOARD_PASSWORD`, `WORKER_API_URL`, and `WORKER_ADMIN_API_KEY` before deploying. Sign in at the Vercel site root. The dashboard lists document status from Supabase and uploads files to the Worker.
 
 The ingestion endpoint is `https://YOUR-VERCEL-DOMAIN/api/ingest`. It accepts a JSON body containing `document_id` and requires `Authorization: Bearer INGESTION_SECRET`.
 
