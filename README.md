@@ -4,7 +4,6 @@ ContextForge is a private, source-grounded study library for AI assistants. Uplo
 
 ## What it does
 
-- Stores original study files in a private Cloudflare R2 bucket.
 - Extracts text from PDFs, presentations, word-processing files, spreadsheets, and text documents in the browser.
 - Preserves page and slide locations where the source format provides them.
 - Indexes extracted passages in Cloudflare D1 using SQLite FTS5 full-text search.
@@ -17,11 +16,10 @@ ContextForge is designed to run on the Cloudflare Free plan within the applicabl
 
 - **Workers** — serves the dashboard, application API, and Streamable HTTP MCP endpoint.
 - **D1** — stores collections, document metadata, extracted text chunks, and the FTS5 search index.
-- **R2** — privately stores original study files.
 
 Document parsing happens in the user's browser. The Worker receives extracted text and writes searchable chunks to D1. ContextForge does not require Vectorize, Workers AI, Queues, or a paid CPU allowance.
 
-Cloudflare Free plan quotas and policies can change. R2 and D1 usage above their included allowances may incur charges or require a plan change. Check the current Cloudflare pricing and limits before uploading large libraries.
+Cloudflare Free plan quotas and policies can change. Check current Workers and D1 limits before deploying or indexing a large library. This design does not require R2 or a payment method to create object storage.
 
 ## Supported materials
 
@@ -36,7 +34,7 @@ Cloudflare Free plan quotas and policies can change. R2 and D1 usage above their
 | Scanned PDFs | Not included; OCR is required |
 | Legacy DOC / PPT | Convert to DOCX / PPTX first |
 
-Original files remain private in R2. Extracted passages and page/slide metadata are stored in D1. Text extraction runs locally in the browser; the file itself is uploaded to the deployment's private R2 bucket.
+Original files stay on each user's device and are not uploaded to the server. Text extraction runs locally in the browser; only extracted passages, document details, and page/slide metadata are sent to the Worker and stored in D1. Keep a separate local backup of every source file.
 
 ## Search behavior
 
@@ -61,7 +59,7 @@ Search uses **D1 FTS5 full-text keyword matching**. It is not vector or semantic
 
 For the complete walkthrough, see the [Cloudflare deployment guide](docs/DEPLOYMENT.md).
 
-1. Create a Cloudflare D1 database and private R2 bucket.
+1. Create a Cloudflare D1 database.
 2. Add your own D1 database ID to `apps/worker/wrangler.toml`.
 3. Configure the three Worker secrets.
 4. Install dependencies and apply the D1 migration.
@@ -70,7 +68,6 @@ For the complete walkthrough, see the [Cloudflare deployment guide](docs/DEPLOYM
 
 ## Security
 
-- Keep the R2 bucket private.
 - Store credentials as encrypted Worker secrets. Never place them in source control or browser assets.
 - The dashboard uses an HttpOnly, Secure, SameSite=Strict signed session cookie.
 - The MCP endpoint requires an Authorization Bearer token.
@@ -85,4 +82,4 @@ For the complete walkthrough, see the [Cloudflare deployment guide](docs/DEPLOYM
 - Browser extraction is limited by the user's available memory and browser performance.
 - The dashboard currently limits extracted text to 500,000 characters per document.
 - Test retrieval quality with Urdu and other non-Latin scripts before relying on large multilingual collections.
-- Cloudflare Free plan quotas apply. Monitor D1 storage and read/write usage and R2 storage and operation counts.
+- Cloudflare Free plan quotas apply. Monitor D1 storage and read/write usage.
