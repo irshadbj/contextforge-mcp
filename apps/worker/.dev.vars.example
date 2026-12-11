@@ -1,3 +1,7 @@
 SUPABASE_URL=https://YOUR_PROJECT.supabase.co
 SUPABASE_SERVICE_ROLE_KEY=replace-me
 ADMIN_API_KEY=replace-with-a-long-random-secret
+OPENAI_API_KEY=replace-with-your-openai-api-key
+EMBEDDING_MODEL=text-embedding-3-small
+INGESTION_URL=https://YOUR-VERCEL-DOMAIN/api/ingest
+INGESTION_SECRET=use-the-same-long-random-secret-as-vercel
