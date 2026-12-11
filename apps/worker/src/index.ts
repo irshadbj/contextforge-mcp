@@ -217,7 +217,7 @@ async function handleUpload(request: Request, env: Env): Promise<Response> {
   if (!authorized(request, env)) return json({ error: "Unauthorized" }, 401);
   const form = await request.formData();
   const file = form.get("file");
-  if (!(file instanceof File)) return json({ error: "Expected multipart field named 'file'." }, 400);
+  if (file === null || typeof file === "string") return json({ error: "Expected multipart field named 'file'." }, 400);
 
   const maxBytes = Number(env.MAX_UPLOAD_MB || 25) * 1024 * 1024;
   if (file.size < 1 || file.size > maxBytes) return json({ error: "File exceeds the configured upload limit." }, 413);
