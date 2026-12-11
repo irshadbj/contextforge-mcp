@@ -39,6 +39,7 @@ async function validFile(file:File, ext:string) {
   const starts = (s:number[]) => s.every((v,i)=>b[i]===v);
   if (ext==="pdf") return new TextDecoder().decode(b.slice(0,5))==="%PDF-";
   if (["pptx","docx","xlsx"].includes(ext)) return starts([80,75,3,4]);
+  if (ext==="xls") return starts([208,207,17,224,161,177,26,225]);
   if (ext==="png") return starts([137,80,78,71,13,10,26,10]);
   return !b.includes(0);
 }
