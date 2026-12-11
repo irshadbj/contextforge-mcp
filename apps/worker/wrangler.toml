@@ -9,9 +9,6 @@ directory = "dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
 
-[[r2_buckets]]
-binding = "MATERIALS"
-bucket_name = "contextforge-materials"
 
 [[d1_databases]]
 binding = "DB"
