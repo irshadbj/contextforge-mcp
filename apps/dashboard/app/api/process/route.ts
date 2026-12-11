@@ -6,7 +6,7 @@ export const maxDuration = 60;
 
 export async function POST(request: NextRequest) {
   if (!(await hasSession())) return unauthorized();
-  const base = process.env.NEXT_PUBLIC_INGESTION_URL || process.env.VERCEL_URL;
+  const base = process.env.APP_BASE_URL || process.env.VERCEL_URL;
   const secret = process.env.INGESTION_SECRET;
   if (!base || !secret) return NextResponse.json({ error: "Ingestion service is not configured." }, { status: 503 });
 
