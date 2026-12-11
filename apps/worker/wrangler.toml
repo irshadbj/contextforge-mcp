@@ -1,0 +1,12 @@
+name = "contextforge-mcp"
+main = "src/index.ts"
+compatibility_date = "2025-06-01"
+compatibility_flags = ["nodejs_compat"]
+
+[[r2_buckets]]
+binding = "MATERIALS"
+bucket_name = "contextforge-materials"
+
+[vars]
+APP_NAME = "ContextForge MCP"
+MAX_UPLOAD_MB = "25"
