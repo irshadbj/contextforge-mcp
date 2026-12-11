@@ -117,7 +117,23 @@ async function reindexStoredDocument(env:Env,id:string) {
   const doc=await env.DB.prepare("SELECT extracted_text FROM documents WHERE id=?").bind(id).first<{extracted_text:string|null}>();
   if(!doc?.extracted_text) throw new Error("This document has no saved extracted text. Re-upload it and index it from the dashboard.");
   let sections:Section[];
-  try { sections=JSON.parse(doc.extracted_text) as Section[]; } catch { throw new Error("Saved extracted text is in an older format. Re-upload this document to index it."); }
+  try {
+    const parsed=JSON.parse(doc.extracted_text);
+    if(!Array.isArray(parsed)) throw new Error("Invalid saved section data.");
+    sections=parsed as Section[];
+  } catch {
+    const legacy=doc.extracted_text;
+    const headers=[...legacy.matchAll(/^\\[([^\\]]+)\\]\\n/gm)];
+    if(!headers.length) throw new Error("Saved extracted text is in an older format. Re-upload this document to index it.");
+    sections=headers.map((match,index)=>{
+      const start=(match.index??0)+match[0].length;
+      const end=index+1<headers.length?(headers[index+1].index??legacy.length):legacy.length;
+      const location=match[1];
+      const page=location.match(/^Page (\\d+)$/);
+      const slide=location.match(/^Slide (\\d+)$/);
+      return {text:legacy.slice(start,end).trim(),location,page:page?Number(page[1]):undefined,slide:slide?Number(slide[1]):undefined,section:location.startsWith("Sheet: ")?location.slice(7):undefined};
+    }).filter(section=>section.text);
+  }
   return indexSections(env,id,sections);
 }
 function createMcpServer(env:Env) {
