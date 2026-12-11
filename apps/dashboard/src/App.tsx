@@ -141,7 +141,7 @@ export default function Home() {
         body: JSON.stringify({ document_id: data.document.id, sections })
       });
       const result = await indexed.json();
-      if (!indexed.ok) throw new Error(result.error || "The file was uploaded, but indexing failed.");
+      if (!indexed.ok) throw new Error(result.error || "The document details were saved, but indexing failed.");
       setMessage("Indexed " + file.name + " (" + result.chunks + " searchable passages).");
       setFile(null); await loadDocuments();
     } catch (error) {
@@ -197,16 +197,16 @@ export default function Home() {
         <p className="muted">Extract text locally in your browser, keep original files on your device, and search indexed passages through MCP.</p>
       </section>
       <section className="panel">
-        <div className="sectionHead"><div><p className="eyebrow">ADD MATERIAL</p><h2>Upload a document</h2></div><span className="tag">Private storage</span></div>
+        <div className="sectionHead"><div><p className="eyebrow">ADD MATERIAL</p><h2>Add study material</h2></div><span className="tag">D1-only storage</span></div>
         <form onSubmit={upload} className="uploadGrid">
           <label className="filePicker">
             <span>{file ? file.name : "Choose a PDF, PPTX, DOCX, spreadsheet or text file"}</span>
             <input type="file" accept=".pdf,.pptx,.docx,.xlsx,.xls,.csv,.txt,.md,.html,.htm" onChange={(event) => setFile(event.target.files?.[0] || null)} />
           </label>
           <input aria-label="Collection" value={collection} onChange={(event) => setCollection(event.target.value)} placeholder="Collection" />
-          <button disabled={busy || !file}>{busy ? "Working…" : "Upload and index"}</button>
+          <button disabled={busy || !file}>{busy ? "Working…" : "Extract and index"}</button>
         </form>
-        <p className="small muted">Maximum file size: 25 MB; extracted text limit: 500,000 characters. Extraction runs locally in your browser, so document parsing does not consume Worker CPU. Scanned PDFs require OCR and are not indexed by this version.</p>
+        <p className="small muted">Maximum local file size: 25 MB; extracted text limit: 500,000 characters. The original file never leaves your device. Only extracted text and document details are sent to the server. Extraction runs in your browser; scanned PDFs require OCR and are not indexed by this version.</p>
       </section>
       {message && <div className="notice">{message}</div>}
       <section className="librarySection">
