@@ -103,7 +103,29 @@ Initial tools:
 - `list_collections` — list knowledge collections.
 - `process_document` — trigger extraction and embedding for an uploaded document through the protected Vercel ingestion endpoint.
 
-## 6. Test the ingestion endpoint
+
+## 6. Upload a study file
+
+After the Worker is deployed, upload from Windows PowerShell using `curl.exe` (replace the URL, key, and local file path):
+
+```powershell
+curl.exe -X POST "https://YOUR-WORKER.workers.dev/api/upload" `
+  -H "Authorization: Bearer YOUR_ADMIN_API_KEY" `
+  -F "file=@C:\\Study\\lecture.pdf" `
+  -F "collection=Anesthesia"
+```
+
+The JSON response contains `document.id`. Copy that UUID and call the MCP tool:
+
+```json
+{
+  "document_id": "UUID-FROM-THE-UPLOAD-RESPONSE"
+}
+```
+
+Use that JSON as the arguments to `process_document`. After it returns `status: indexed`, call `search_knowledge` or `get_study_context` to retrieve the indexed content.
+
+## 7. Test the ingestion endpoint
 
 After deploying Vercel and configuring its environment variables, test with a document UUID that already exists in the `documents` table:
 
@@ -116,7 +138,7 @@ curl -X POST "https://YOUR-VERCEL-DOMAIN/api/ingest" \
 
 A successful response includes the document ID, indexed status, number of sections, number of chunks, and extracted character count.
 
-## 7. Security and operational notes
+## 8. Security and operational notes
 
 - Keep the R2 bucket private.
 - Keep the Supabase service-role key, R2 credentials, OpenAI key, Worker admin key, and ingestion secret in server-side secret stores only.
