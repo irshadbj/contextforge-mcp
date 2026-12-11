@@ -10,8 +10,8 @@ export async function POST(request: NextRequest) {
   const secret = process.env.INGESTION_SECRET;
   if (!base || !secret) return NextResponse.json({ error: "Ingestion service is not configured." }, { status: 503 });
 
-  const body = await request.json().catch(() => ({}));
-  if (typeof body.document_id !== "string" || !/^[0-9a-f-]{36}$/i.test(body.document_id)) {
+  const body: unknown = await request.json().catch(() => null);
+  if (!body || typeof body !== "object" || !("document_id" in body) || typeof body.document_id !== "string" || !/^[0-9a-f-]{36}$/i.test(body.document_id)) {
     return NextResponse.json({ error: "A valid document_id UUID is required." }, { status: 400 });
   }
 
