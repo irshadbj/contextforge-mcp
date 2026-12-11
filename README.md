@@ -37,7 +37,7 @@ Original files are stored privately in R2. Extracted chunks and embeddings are s
 ## Repository layout
 
 - `apps/worker`: Cloudflare MCP endpoint, R2 upload, and MCP tools.
-- `apps/dashboard`: password-protected Next.js study library, upload UI, server-side Worker proxy, and ingestion API.
+- `apps/dashboard`: password-protected Next.js study library, upload UI, one-click indexing, server-side Worker proxy, and ingestion API.
 - `database/schema.sql`: initial Supabase schema and hybrid search RPC.
 - `database/migrations`: incremental schema updates.
 - `docs/DEPLOYMENT.md`: complete environment and deployment guide.
@@ -62,4 +62,4 @@ See [Deployment Guide](docs/DEPLOYMENT.md) for exact steps and environment varia
 
 ## Current scope and limitations
 
-The ingestion service currently runs synchronously in a Vercel Node function with a 60-second duration. Large textbooks may require background jobs or a queue. OCR, asynchronous ingestion, multi-user authentication, malware scanning, and usage quotas are planned follow-up work.
+The ingestion service currently runs synchronously in a Vercel Node function with a 60-second duration. Large textbooks may require background jobs or a queue. OCR, asynchronous ingestion, multi-user authentication, malware scanning, and usage quotas are planned follow-up work. The dashboard upload form is limited to about 4 MB by Vercel request limits; use the Worker upload API for larger files (up to the configured 25 MB).
