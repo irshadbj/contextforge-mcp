@@ -71,7 +71,6 @@ async function search(env:Env, query:string, limit:number) {
   const ids = new Map<string,number>();
   lexical.forEach((r,i)=>ids.set(r.id,(ids.get(r.id)||0)+1/(60+i+1)));
   for (const [i,match] of (semantic.matches||[]).entries()) {
-    const id = String(match.id).split(":").slice(0,2).join(":");
     const chunkId = String(match.id);
     ids.set(chunkId,(ids.get(chunkId)||0)+1/(60+i+1));
   }
@@ -80,7 +79,7 @@ async function search(env:Env, query:string, limit:number) {
   const placeholders = ranked.map(()=>"?").join(",");
   const rows = await env.DB.prepare("SELECT c.id AS chunk_id,d.id AS document_id,d.title AS document_title,c.content,c.location_label,c.citation,c.page_number,c.slide_number FROM knowledge_chunks c JOIN documents d ON d.id=c.document_id AND d.active_job_id=c.job_id WHERE c.id IN ("+placeholders+")").bind(...ranked.map(x=>x[0])).all<Record<string,unknown>>();
   const byId = new Map((rows.results||[]).map(r=>[String(r.chunk_id),r]));
-  return ranked.map(([id,score])=>({...byId.get(id),rank:score})).filter(r=>r.document_id);
+  return ranked.flatMap(([id,score])=>{const row=byId.get(id);return row?[{...row,rank:score}]:[];});
 }
 function createMcpServer(env:Env) {
   const server = new McpServer({name:env.APP_NAME||"ContextForge MCP",version:"1.0.0"});
