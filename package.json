@@ -1,14 +1,16 @@
 {
   "name": "contextforge-mcp",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "packageManager": "pnpm@10.6.5",
   "engines": { "node": ">=20.16.0" },
   "scripts": {
-    "dev:worker": "pnpm --dir apps/worker dev",
-    "deploy:worker": "pnpm --dir apps/worker deploy",
     "dev:dashboard": "pnpm --dir apps/dashboard dev",
     "build:dashboard": "pnpm --dir apps/dashboard build",
-    "typecheck": "pnpm -r typecheck"
+    "dev": "pnpm build:dashboard && pnpm --dir apps/worker dev",
+    "deploy": "pnpm build:dashboard && pnpm --dir apps/worker deploy",
+    "typecheck": "pnpm -r typecheck",
+    "db:local": "pnpm --dir apps/worker db:local",
+    "db:remote": "pnpm --dir apps/worker db:remote"
   }
 }
