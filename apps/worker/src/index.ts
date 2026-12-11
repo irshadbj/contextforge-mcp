@@ -2,7 +2,6 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 
 interface Env {
-  MATERIALS: R2Bucket;
   DB: D1Database;
   ASSETS: Fetcher;
   ADMIN_API_KEY: string;
@@ -33,7 +32,6 @@ async function session(request:Request, env:Env) {
 function sessionCookie(value:string, maxAge:number) {
   return "contextforge_session="+value+"; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age="+maxAge;
 }
-function safeName(name:string) { return name.replace(/[^a-zA-Z0-9._-]/g,"_").slice(0,180); }
 async function validFile(file:File, ext:string) {
   const b = new Uint8Array(await file.slice(0,8).arrayBuffer());
   const starts = (s:number[]) => s.every((v,i)=>b[i]===v);
@@ -164,22 +162,21 @@ function createMcpServer(env:Env) {
 }
 async function upload(request:Request,env:Env) {
   if(!await session(request,env)) return json({error:"Authentication required."},401);
-  const form=await request.formData(); const file=form.get("file") as File|null;
-  if(!file) return json({error:"Choose a file."},400);
+  const body=await request.json().catch(()=>null) as {file_name?:string;file_size_bytes?:number;collection?:string}|null;
+  if(!body||typeof body.file_name!=="string"||!body.file_name.trim()) return json({error:"A file name is required."},400);
+  const fileName=body.file_name.trim().slice(0,180);
+  if(/[\\\\/]/.test(fileName)||fileName==="."||fileName==="..") return json({error:"Invalid file name."},400);
+  const fileSize=Number(body.file_size_bytes);
   const max=(Number(env.MAX_UPLOAD_MB)||25)*1024*1024;
-  if(file.size<1||file.size>max) return json({error:"File exceeds upload limit."},413);
-  const ext=file.name.split(".").pop()?.toLowerCase()||"";
-  if(!allowed.has(ext)) return json({error:"Unsupported file type. Upload PDF, PPTX, DOCX, XLSX, XLS, CSV, TXT, Markdown, or HTML."},415);
-  if(!await validFile(file,ext)) return json({error:"File signature does not match its extension."},415);
-  const id=crypto.randomUUID(), key="uploads/"+id+"/"+safeName(file.name);
-  await env.MATERIALS.put(key,file.stream(),{httpMetadata:{contentType:mime[ext]||"application/octet-stream"},customMetadata:{documentId:id,originalName:file.name}});
-  try {
-    const collection=String(form.get("collection")||"Unsorted").slice(0,100);
-    await env.DB.prepare("INSERT OR IGNORE INTO collections(id,name) VALUES(?,?)").bind(crypto.randomUUID(),collection).run();
-    await env.DB.prepare("INSERT INTO documents(id,title,file_name,storage_key,mime_type,file_size_bytes,status,collection) VALUES(?,?,?,?,?,?,?,?)").bind(id,file.name.replace(/\.[^.]+$/,""),file.name,key,mime[ext]||"application/octet-stream",file.size,"uploaded",collection).run();
-    const document=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,created_at FROM documents WHERE id=?").bind(id).first();
-    return json({document,message:"File stored privately. Extract its text in the dashboard, then index it."},201);
-  } catch(error) { await env.MATERIALS.delete(key); throw error; }
+  if(!Number.isSafeInteger(fileSize)||fileSize<1||fileSize>max) return json({error:"File exceeds the 25 MB upload limit."},413);
+  const ext=fileName.split(".").pop()?.toLowerCase()||"";
+  if(!allowed.has(ext)) return json({error:"Unsupported file type. Use PDF, PPTX, DOCX, XLSX, XLS, CSV, TXT, Markdown, or HTML."},415);
+  const id=crypto.randomUUID();
+  const collection=String(body.collection||"Unsorted").slice(0,100);
+  await env.DB.prepare("INSERT OR IGNORE INTO collections(id,name) VALUES(?,?)").bind(crypto.randomUUID(),collection).run();
+  await env.DB.prepare("INSERT INTO documents(id,title,file_name,storage_key,mime_type,file_size_bytes,status,collection) VALUES(?,?,?,?,?,?,?,?)").bind(id,fileName.replace(/\\.[^.]+$/,""),fileName,"local-only:"+id,mime[ext]||"application/octet-stream",fileSize,"uploaded",collection).run();
+  const document=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,created_at FROM documents WHERE id=?").bind(id).first();
+  return json({document,message:"Document details saved. The original file stayed in your browser; only extracted text will be sent to ContextForge."},201);
 }
 async function api(request:Request,env:Env,path:string) {
   if(path==="/api/session"&&request.method==="GET") return json({authenticated:await session(request,env)});
