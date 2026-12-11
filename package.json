@@ -3,7 +3,9 @@
   "private": true,
   "version": "1.0.0",
   "packageManager": "pnpm@10.6.5",
-  "engines": { "node": ">=20.16.0" },
+  "engines": {
+    "node": ">=20.19.0"
+  },
   "scripts": {
     "dev:dashboard": "pnpm --dir apps/dashboard dev",
     "build:dashboard": "pnpm --dir apps/dashboard build",
