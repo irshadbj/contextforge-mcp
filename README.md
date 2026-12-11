@@ -4,7 +4,7 @@ ContextForge is a source-grounded study knowledge service for AI assistants. It 
 
 ## Architecture
 
-- **Cloudflare Worker** — authenticated Streamable HTTP MCP endpoint and R2 upload API.
+- **Cloudflare Worker** — authenticated MCP endpoint using the current TypeScript SDK v2 and Streamable HTTP.
 - **Cloudflare R2** — private storage for original study files.
 - **Vercel / Next.js Node runtime** — document extraction, chunking, and embedding ingestion.
 - **Supabase Postgres + pgvector** — document metadata, source-aware chunks, full-text search, and vector similarity.
@@ -27,7 +27,7 @@ Original files are stored privately in R2. Extracted chunks and embeddings are s
 
 ## MCP tools
 
-- `search_knowledge` — hybrid semantic + keyword retrieval.
+- `search_knowledge` — hybrid semantic + keyword retrieval over the current MCP protocol.
 - `get_study_context` — source-grounded context pack with citations and page/slide locations.
 - `list_knowledge_documents` — list materials and indexing status.
 - `get_document` — inspect document metadata.
