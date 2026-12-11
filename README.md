@@ -23,7 +23,7 @@ ContextForge is a source-grounded study knowledge service for AI assistants. It 
 | DOC / PPT legacy | Convert to DOCX / PPTX first |
 | Scanned PDFs and images | OCR provider required; not yet configured |
 
-Original files are stored privately in R2. Extracted chunks and embeddings are stored in Supabase. Scanned or image-only materials are not falsely marked as indexed.
+Original files are stored privately in R2. Extracted chunks and embeddings are staged in Supabase, then swapped into the live index atomically. Failed re-indexing preserves the previous index. The upload endpoint checks file signatures instead of trusting extensions or browser-supplied MIME types. Scanned or image-only materials are not falsely marked as indexed.
 
 ## MCP tools
 
@@ -38,7 +38,7 @@ Original files are stored privately in R2. Extracted chunks and embeddings are s
 
 - `apps/worker`: Cloudflare MCP endpoint, R2 upload, and MCP tools.
 - `apps/dashboard`: password-protected Next.js study library, upload UI, one-click indexing, server-side Worker proxy, and ingestion API.
-- `database/schema.sql`: initial Supabase schema and hybrid search RPC.
+- `database/schema.sql`: initial Supabase schema, hybrid search RPC, and atomic chunk-index replacement.
 - `database/migrations`: incremental schema updates.
 - `docs/DEPLOYMENT.md`: complete environment and deployment guide.
 
