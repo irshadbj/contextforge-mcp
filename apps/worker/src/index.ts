@@ -82,7 +82,7 @@ async function search(env:Env, query:string, limit:number) {
   const byId = new Map((rows.results||[]).map(r=>[String(r.chunk_id),r]));
   return ranked.map(([id,score])=>({...byId.get(id),rank:score})).filter(r=>r.document_id);
 }
-async function createMcpServer(env:Env) {
+function createMcpServer(env:Env) {
   const server = new McpServer({name:env.APP_NAME||"ContextForge MCP",version:"1.0.0"});
   server.registerTool("search_knowledge",{description:"Search indexed study materials using semantic and full-text retrieval. Returns passages with document and page/slide citations.",inputSchema:z.object({query:z.string().min(2).max(1000),limit:z.number().int().min(1).max(20).optional()})},async({query,limit})=>({content:[{type:"text",text:JSON.stringify({query,results:await search(env,query,limit??8)},null,2)}]}));
   server.registerTool("list_knowledge_documents",{description:"List uploaded study documents and indexing status.",inputSchema:z.object({collection:z.string().optional(),limit:z.number().int().min(1).max(100).optional()})},async({collection,limit})=>{
