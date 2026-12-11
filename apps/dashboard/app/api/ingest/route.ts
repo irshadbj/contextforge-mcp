@@ -266,6 +266,11 @@ async function processDocument(documentId: string) {
       });
     }
 
+    await supabaseRequest("rpc/replace_knowledge_chunks", {
+      method: "POST",
+      body: JSON.stringify({ p_document_id: documentId, p_job_id: jobId })
+    });
+
     const extractedText = sections.map((section) => "[" + section.location + "]\n" + section.text).join("\n\n");
     await updateDocument(documentId, {
       status: "indexed",
