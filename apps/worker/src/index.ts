@@ -1,5 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 
 interface Env {
@@ -24,7 +24,7 @@ function json(data: unknown, status = 200): Response {
 }
 
 function authorized(request: Request, env: Env): boolean {
-  const supplied = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
+  const supplied = request.headers.get("authorization")?.replace(/^Bearer\\s+/i, "");
   return Boolean(env.ADMIN_API_KEY && supplied && supplied === env.ADMIN_API_KEY);
 }
 
@@ -57,15 +57,13 @@ function createMcpServer(env: Env) {
         method: "POST",
         body: JSON.stringify({ search_query: query, result_limit: limit ?? 8 })
       }) as Array<Record<string, unknown>>;
-      return {
-        content: [{ type: "text", text: JSON.stringify({ query, results: rows }, null, 2) }]
-      };
+      return { content: [{ type: "text", text: JSON.stringify({ query, results: rows }, null, 2) }] };
     }
   );
 
   server.tool(
     "list_knowledge_documents",
-    "List study documents and their indexing status. Use this to discover available books, lecture notes, presentations, and references.",
+    "List study documents and their indexing status.",
     {
       collection: z.string().optional(),
       limit: z.number().int().min(1).max(100).optional()
@@ -84,7 +82,7 @@ function createMcpServer(env: Env) {
 
   server.tool(
     "get_document",
-    "Get metadata and storage information for one study document by its UUID.",
+    "Get metadata for one study document by its UUID.",
     { document_id: z.string().uuid() },
     async ({ document_id }) => {
       const rows = await supabase(env, `documents?id=eq.${document_id}&select=id,title,file_name,mime_type,file_size_bytes,status,collection,description,created_at`);
@@ -94,7 +92,7 @@ function createMcpServer(env: Env) {
 
   server.tool(
     "get_study_context",
-    "Retrieve a compact, source-grounded context pack for a topic. Includes matching passages and source locations.",
+    "Retrieve a compact, source-grounded context pack for a topic, including source locations.",
     {
       topic: z.string().min(2).max(1000),
       limit: z.number().int().min(1).max(15).optional()
@@ -104,7 +102,7 @@ function createMcpServer(env: Env) {
         method: "POST",
         body: JSON.stringify({ search_query: topic, result_limit: limit ?? 10 })
       }) as Array<Record<string, unknown>>;
-      const context = rows.map((row, i) => ({
+      const sources = rows.map((row, i) => ({
         source_number: i + 1,
         document: row.document_title,
         location: row.location_label,
@@ -116,8 +114,8 @@ function createMcpServer(env: Env) {
           type: "text",
           text: JSON.stringify({
             topic,
-            instruction: "Base claims on the supplied passages. Cite the document and page/slide where available. Explicitly identify gaps rather than inventing missing details.",
-            sources: context
+            instruction: "Ground claims in the supplied passages. Cite document and page/slide where available. Identify missing evidence rather than inventing details.",
+            sources
           }, null, 2)
         }]
       };
@@ -126,7 +124,7 @@ function createMcpServer(env: Env) {
 
   server.tool(
     "list_collections",
-    "List available study-material collections and their document counts.",
+    "List available study-material collections.",
     {},
     async () => {
       const rows = await supabase(env, "collections?select=id,name,description,created_at&order=name.asc");
@@ -138,8 +136,9 @@ function createMcpServer(env: Env) {
 }
 
 async function handleMcp(request: Request, env: Env): Promise<Response> {
+  if (!authorized(request, env)) return json({ error: "Unauthorized" }, 401);
   const server = createMcpServer(env);
-  const transport = new StreamableHTTPServerTransport({
+  const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true
   });
@@ -172,7 +171,7 @@ async function handleUpload(request: Request, env: Env): Promise<Response> {
       headers: { Prefer: "return=representation" },
       body: JSON.stringify({
         id,
-        title: file.name.replace(/\.[^.]+$/, ""),
+        title: file.name.replace(/\\.[^.]+$/, ""),
         file_name: file.name,
         storage_key: key,
         mime_type: file.type || "application/octet-stream",
@@ -181,7 +180,10 @@ async function handleUpload(request: Request, env: Env): Promise<Response> {
         collection: String(form.get("collection") || "Unsorted").slice(0, 100)
       })
     });
-    return json({ document: Array.isArray(inserted) ? inserted[0] : inserted, message: "Original file stored. Text extraction and indexing are pending." }, 201);
+    return json({
+      document: Array.isArray(inserted) ? inserted[0] : inserted,
+      message: "Original file stored. Text extraction and indexing are pending."
+    }, 201);
   } catch (error) {
     await env.MATERIALS.delete(key);
     return json({ error: error instanceof Error ? error.message : "Could not save document metadata." }, 500);
@@ -194,13 +196,9 @@ export default {
     if (request.method === "GET" && url.pathname === "/health") {
       return json({ status: "ok", service: "ContextForge MCP", version: "0.1.0" });
     }
-    if (url.pathname === "/api/upload" && request.method === "POST") {
-      return handleUpload(request, env);
-    }
+    if (url.pathname === "/api/upload" && request.method === "POST") return handleUpload(request, env);
     if (url.pathname === "/mcp") {
-      if (request.method !== "POST" && request.method !== "GET" && request.method !== "DELETE") {
-        return json({ error: "Method not allowed" }, 405);
-      }
+      if (!["POST", "GET", "DELETE"].includes(request.method)) return json({ error: "Method not allowed" }, 405);
       return handleMcp(request, env);
     }
     return json({ error: "Not found" }, 404);
