@@ -165,7 +165,7 @@ async function upload(request:Request,env:Env) {
   const body=await request.json().catch(()=>null) as {file_name?:string;file_size_bytes?:number;collection?:string}|null;
   if(!body||typeof body.file_name!=="string"||!body.file_name.trim()) return json({error:"A file name is required."},400);
   const fileName=body.file_name.trim().slice(0,180);
-  if(/[\\\\/]/.test(fileName)||fileName==="."||fileName==="..") return json({error:"Invalid file name."},400);
+  if(fileName.includes("/")||fileName.includes("\\\\")||fileName==="."||fileName==="..") return json({error:"Invalid file name."},400);
   const fileSize=Number(body.file_size_bytes);
   const max=(Number(env.MAX_UPLOAD_MB)||25)*1024*1024;
   if(!Number.isSafeInteger(fileSize)||fileSize<1||fileSize>max) return json({error:"File exceeds the 25 MB upload limit."},413);
