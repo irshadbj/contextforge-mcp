@@ -123,14 +123,14 @@ async function reindexStoredDocument(env:Env,id:string) {
     sections=parsed as Section[];
   } catch {
     const legacy=doc.extracted_text;
-    const headers=[...legacy.matchAll(/^\\[([^\\]]+)\\]\\n/gm)];
+    const headers=[...legacy.matchAll(/^\[([^\]]+)\]\n/gm)];
     if(!headers.length) throw new Error("Saved extracted text is in an older format. Re-upload this document to index it.");
     sections=headers.map((match,index)=>{
       const start=(match.index??0)+match[0].length;
       const end=index+1<headers.length?(headers[index+1].index??legacy.length):legacy.length;
       const location=match[1];
-      const page=location.match(/^Page (\\d+)$/);
-      const slide=location.match(/^Slide (\\d+)$/);
+      const page=location.match(/^Page (\d+)$/);
+      const slide=location.match(/^Slide (\d+)$/);
       return {text:legacy.slice(start,end).trim(),location,page:page?Number(page[1]):undefined,slide:slide?Number(slide[1]):undefined,section:location.startsWith("Sheet: ")?location.slice(7):undefined};
     }).filter(section=>section.text);
   }
