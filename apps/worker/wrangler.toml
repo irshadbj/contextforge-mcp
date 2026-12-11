@@ -1,12 +1,43 @@
-name = "contextforge-mcp"
+name = "contextforge"
 main = "src/index.ts"
-compatibility_date = "2025-06-01"
+compatibility_date = "2026-12-11"
 compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[assets]
+directory = "dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
 
 [[r2_buckets]]
 binding = "MATERIALS"
 bucket_name = "contextforge-materials"
 
+[[d1_databases]]
+binding = "DB"
+database_name = "contextforge-db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[[vectorize]]
+binding = "VECTORIZE"
+index_name = "contextforge-vectors"
+
+[ai]
+binding = "AI"
+
+[[queues.producers]]
+binding = "INGESTION_QUEUE"
+queue = "contextforge-ingestion"
+
+[[queues.consumers]]
+queue = "contextforge-ingestion"
+max_batch_size = 1
+max_batch_timeout = 5
+max_retries = 3
+dead_letter_queue = "contextforge-ingestion-dlq"
+
 [vars]
 APP_NAME = "ContextForge MCP"
 MAX_UPLOAD_MB = "25"
+EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5"
