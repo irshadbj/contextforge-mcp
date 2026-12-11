@@ -172,7 +172,7 @@ async function extract(buffer:Buffer,name:string):Promise<Section[]> {
   throw new Error("Unsupported format: "+ext);
 }
 function makeChunks(sections:Section[],docId:string,job:string,title:string):Chunk[] {
-  const out:Chunk[]=[]; for(const s of sections){let start=0;while(start<s.text.length){let end=Math.min(start+1400,s.text.length);if(end<s.text.length){const boundary=s.text.lastIndexOf("\n",end);if(boundary>start+840)end=boundary;}const content=s.text.slice(start,end).trim();if(content.length>40){const index=out.length;out.push({id:docId+":"+job+":"+index,document_id:docId,job_id:job,chunk_index:index,content,location_label:s.location,page_number:s.page??null,slide_number:s.slide??null,section_title:s.section??null,citation:title+" — "+s.location});}if(end>=s.text.length)break;start=Math.max(start+1,end-140);}}return out;
+  const out:Chunk[]=[]; for(const s of sections){let start=0;while(start<s.text.length){let end=Math.min(start+1400,s.text.length);if(end<s.text.length){const boundary=s.text.lastIndexOf("\n",end);if(boundary>start+840)end=boundary;}const content=s.text.slice(start,end).trim();if(content.length>40){const index=out.length;out.push({id:crypto.randomUUID(),document_id:docId,job_id:job,chunk_index:index,content,location_label:s.location,page_number:s.page??null,slide_number:s.slide??null,section_title:s.section??null,citation:title+" — "+s.location});}if(end>=s.text.length)break;start=Math.max(start+1,end-140);}}return out;
 }
 async function processDocument(env:Env,id:string) {
   const doc=await env.DB.prepare("SELECT id,title,file_name,storage_key,active_job_id FROM documents WHERE id=?").bind(id).first<{id:string;title:string;file_name:string;storage_key:string;active_job_id:string|null}>();
