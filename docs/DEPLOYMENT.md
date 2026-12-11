@@ -85,7 +85,7 @@ The initial `Unsorted` collection is inserted automatically.
 From the repository root:
 
 ```bash
-pnpm deploy
+pnpm run deploy
 ```
 
 This builds the React/Vite dashboard into `apps/worker/dist`, then deploys the Worker and its static assets.
