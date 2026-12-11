@@ -222,6 +222,8 @@ async function processDocument(documentId: string) {
     throw new Error("Document storage metadata is incomplete.");
   }
 
+  const previousStatus = String(document.status || "uploaded");
+  const jobId = crypto.randomUUID();
   await updateDocument(documentId, { status: "processing", error_message: null });
   const s3 = new S3Client({
     region: "auto",
@@ -249,11 +251,6 @@ async function processDocument(documentId: string) {
     const chunks = splitIntoChunks(sections, documentId, String(document.title || document.file_name));
     if (!chunks.length) throw new Error("No usable text chunks were produced.");
 
-    await supabaseRequest("knowledge_chunks?document_id=eq." + encodeURIComponent(documentId), {
-      method: "DELETE",
-      headers: { Prefer: "return=minimal" }
-    });
-
     const batchSize = 48;
     for (let offset = 0; offset < chunks.length; offset += batchSize) {
       const batch = chunks.slice(offset, offset + batchSize);
@@ -261,8 +258,8 @@ async function processDocument(documentId: string) {
       if (embeddings.some((embedding) => embedding.length !== 1536)) {
         throw new Error("Embedding dimension mismatch. The database expects 1536 dimensions.");
       }
-      const records = batch.map((chunk, index) => ({ ...chunk, embedding: embeddings[index] }));
-      await supabaseRequest("knowledge_chunks", {
+      const records = batch.map((chunk, index) => ({ ...chunk, job_id: jobId, embedding: embeddings[index] }));
+      await supabaseRequest("knowledge_chunks_staging", {
         method: "POST",
         headers: { Prefer: "return=minimal" },
         body: JSON.stringify(records)
@@ -284,8 +281,12 @@ async function processDocument(documentId: string) {
       extracted_characters: extractedText.length
     };
   } catch (error) {
+    await supabaseRequest("knowledge_chunks_staging?job_id=eq." + encodeURIComponent(jobId) + "&document_id=eq." + encodeURIComponent(documentId), {
+      method: "DELETE",
+      headers: { Prefer: "return=minimal" }
+    }).catch(() => null);
     await updateDocument(documentId, {
-      status: "failed",
+      status: previousStatus === "indexed" ? "indexed" : "failed",
       error_message: error instanceof Error ? error.message.slice(0, 1500) : "Document ingestion failed.",
       updated_at: new Date().toISOString()
     });
