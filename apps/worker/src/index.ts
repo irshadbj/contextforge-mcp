@@ -165,7 +165,7 @@ async function upload(request:Request,env:Env) {
   const body=await request.json().catch(()=>null) as {file_name?:string;file_size_bytes?:number;collection?:string}|null;
   if(!body||typeof body.file_name!=="string"||!body.file_name.trim()) return json({error:"A file name is required."},400);
   const fileName=body.file_name.trim().slice(0,180);
-  if(fileName.includes("/")||fileName.includes("\\\\")||fileName==="."||fileName==="..") return json({error:"Invalid file name."},400);
+  if(fileName.includes("/")||fileName.includes(String.fromCharCode(92))||fileName==="."||fileName==="..") return json({error:"Invalid file name."},400);
   const fileSize=Number(body.file_size_bytes);
   const max=(Number(env.MAX_UPLOAD_MB)||25)*1024*1024;
   if(!Number.isSafeInteger(fileSize)||fileSize<1||fileSize>max) return json({error:"File exceeds the 25 MB upload limit."},413);
@@ -174,7 +174,7 @@ async function upload(request:Request,env:Env) {
   const id=crypto.randomUUID();
   const collection=String(body.collection||"Unsorted").slice(0,100);
   await env.DB.prepare("INSERT OR IGNORE INTO collections(id,name) VALUES(?,?)").bind(crypto.randomUUID(),collection).run();
-  await env.DB.prepare("INSERT INTO documents(id,title,file_name,storage_key,mime_type,file_size_bytes,status,collection) VALUES(?,?,?,?,?,?,?,?)").bind(id,fileName.replace(/\\.[^.]+$/,""),fileName,"local-only:"+id,mime[ext]||"application/octet-stream",fileSize,"uploaded",collection).run();
+  await env.DB.prepare("INSERT INTO documents(id,title,file_name,storage_key,mime_type,file_size_bytes,status,collection) VALUES(?,?,?,?,?,?,?,?)").bind(id,fileName.slice(0,fileName.lastIndexOf(".")),fileName,"local-only:"+id,mime[ext]||"application/octet-stream",fileSize,"uploaded",collection).run();
   const document=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,created_at FROM documents WHERE id=?").bind(id).first();
   return json({document,message:"Document details saved. The original file stayed in your browser; only extracted text will be sent to ContextForge."},201);
 }
