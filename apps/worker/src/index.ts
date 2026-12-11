@@ -178,7 +178,8 @@ async function processDocument(env:Env,id:string) {
   const doc=await env.DB.prepare("SELECT id,title,file_name,storage_key,active_job_id FROM documents WHERE id=?").bind(id).first<{id:string;title:string;file_name:string;storage_key:string;active_job_id:string|null}>();
   if(!doc) throw new Error("Document not found.");
   await env.DB.prepare("UPDATE documents SET status='processing',error_message=NULL,updated_at=datetime('now') WHERE id=?").bind(id).run();
-  const job=crypto.randomUUID(); const newVectorIds:string[]=[];
+  await env.DB.prepare("UPDATE ingestion_jobs SET status='processing',attempts=attempts+1,updated_at=datetime('now') WHERE document_id=? AND status IN ('queued','failed')").bind(id).run();
+  const job=crypto.randomUUID(); const newVectorIds:string[]=[]; let activated=false;
   try {
     const obj=await env.MATERIALS.get(doc.storage_key); if(!obj)throw new Error("Original file is missing from R2.");
     const sections=await extract(Buffer.from(await obj.arrayBuffer()),doc.file_name);
@@ -195,17 +196,31 @@ async function processDocument(env:Env,id:string) {
     }
     const old=doc.active_job_id?await env.DB.prepare("SELECT id FROM knowledge_chunks WHERE document_id=? AND job_id=?").bind(id,doc.active_job_id).all<{id:string}>():{results:[] as {id:string}[]};
     await env.DB.prepare("UPDATE documents SET active_job_id=?,status='indexed',extracted_text=?,error_message=NULL,updated_at=datetime('now') WHERE id=?").bind(job,sections.map(s=>"["+s.location+"]\n"+s.text).join("\n\n").slice(0,2000000),id).run();
+    activated=true;
     if(old.results.length){
       const oldIds=old.results.map(x=>x.id);
-      for(let i=0;i<oldIds.length;i+=100){const part=oldIds.slice(i,i+100),marks=part.map(()=>"?").join(",");await env.DB.batch([env.DB.prepare("DELETE FROM knowledge_chunks_fts WHERE chunk_id IN ("+marks+")").bind(...part),env.DB.prepare("DELETE FROM knowledge_chunks WHERE id IN ("+marks+")").bind(...part)]);await env.VECTORIZE.deleteByIds(part);}
+      for(let i=0;i<oldIds.length;i+=100){
+        const part=oldIds.slice(i,i+100),marks=part.map(()=>"?").join(",");
+        try {
+          await env.DB.batch([
+            env.DB.prepare("DELETE FROM knowledge_chunks_fts WHERE chunk_id IN ("+marks+")").bind(...part),
+            env.DB.prepare("DELETE FROM knowledge_chunks WHERE id IN ("+marks+")").bind(...part)
+          ]);
+          await env.VECTORIZE.deleteByIds(part);
+        } catch { /* old chunks are filtered by active_job_id; cleanup can be retried later */ }
+      }
     }
     await env.DB.prepare("UPDATE ingestion_jobs SET status='completed',updated_at=datetime('now') WHERE document_id=? AND status IN ('queued','processing')").bind(id).run();
     return {document_id:id,status:"indexed",sections:sections.length,chunks:chunks.length,extracted_characters:sections.reduce((n,s)=>n+s.text.length,0)};
   } catch(e) {
-    if(newVectorIds.length) await env.VECTORIZE.deleteByIds(newVectorIds).catch(()=>undefined);
+    if(!activated){
+      if(newVectorIds.length) await env.VECTORIZE.deleteByIds(newVectorIds).catch(()=>undefined);
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM knowledge_chunks_fts WHERE document_id=? AND job_id=?").bind(id,job),
+        env.DB.prepare("DELETE FROM knowledge_chunks WHERE document_id=? AND job_id=?").bind(id,job)
+      ]);
+    }
     await env.DB.batch([
-      env.DB.prepare("DELETE FROM knowledge_chunks_fts WHERE document_id=? AND job_id=?").bind(id,job),
-      env.DB.prepare("DELETE FROM knowledge_chunks WHERE document_id=? AND job_id=?").bind(id,job),
       env.DB.prepare("UPDATE documents SET status=CASE WHEN active_job_id IS NULL THEN 'failed' ELSE 'indexed' END,error_message=?,updated_at=datetime('now') WHERE id=?").bind(e instanceof Error?e.message.slice(0,1500):"Indexing failed.",id),
       env.DB.prepare("UPDATE ingestion_jobs SET status='failed',error_message=?,updated_at=datetime('now') WHERE document_id=? AND status IN ('queued','processing')").bind(e instanceof Error?e.message.slice(0,1500):"Indexing failed.",id)
     ]);
