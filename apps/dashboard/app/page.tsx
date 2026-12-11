@@ -28,6 +28,7 @@ export default function Home() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [query, setQuery] = useState("");
+  const [processingId, setProcessingId] = useState("");
 
   const loadDocuments = useCallback(async () => {
     const response = await fetch("/api/documents", { cache: "no-store" });
@@ -73,6 +74,7 @@ export default function Home() {
   async function upload(event: FormEvent) {
     event.preventDefault();
     if (!file) return;
+    if (file.size > 4 * 1024 * 1024) { setMessage("Dashboard uploads are limited to approximately 4 MB by Vercel. Use the direct Worker upload endpoint for larger files."); return; }
     setBusy(true);
     setMessage("");
     try {
@@ -89,6 +91,28 @@ export default function Home() {
       setMessage(error instanceof Error ? error.message : "Upload failed.");
     } finally {
       setBusy(false);
+    }
+  }
+
+
+  async function processDocument(documentId: string) {
+    setProcessingId(documentId);
+    setMessage("");
+    try {
+      const response = await fetch("/api/process", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ document_id: documentId })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Indexing failed.");
+      setMessage("Document indexed successfully. Extracted " + data.extracted_characters + " characters into " + data.chunks + " chunks.");
+      await loadDocuments();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Indexing failed.");
+      await loadDocuments().catch(() => undefined);
+    } finally {
+      setProcessingId("");
     }
   }
 
@@ -147,7 +171,7 @@ export default function Home() {
           <input aria-label="Collection" value={collection} onChange={(e) => setCollection(e.target.value)} placeholder="Collection" />
           <button disabled={busy || !file}>{busy ? "Uploading…" : "Upload material"}</button>
         </form>
-        <p className="small muted">Maximum upload size: 25 MB. Scanned PDFs and images need OCR before their contents can be indexed.</p>
+        <p className="small muted">Dashboard upload limit: approximately 4 MB. Larger files can be uploaded directly to the Worker API. Scanned PDFs and images need OCR before their contents can be indexed.</p>
       </section>
 
       {message && <div className="notice">{message}</div>}
@@ -161,7 +185,7 @@ export default function Home() {
             <article className="documentRow" key={doc.id}>
               <div className="fileIcon">▤</div>
               <div className="documentInfo"><strong>{doc.title}</strong><span className="muted small">{doc.file_name} · {formatBytes(doc.file_size_bytes)} · {doc.collection}</span>{doc.error_message && <span className="errorText">{doc.error_message}</span>}</div>
-              <span className={"status " + doc.status}>{doc.status}</span>
+              <div className="documentActions">{doc.status !== "indexed" && <button className="miniButton" disabled={processingId === doc.id || doc.status === "processing"} onClick={() => processDocument(doc.id)}>{processingId === doc.id ? "Indexing…" : "Index now"}</button>}<span className={"status " + doc.status}>{doc.status}</span></div>
             </article>
           ))}
         </div>
