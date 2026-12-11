@@ -59,7 +59,7 @@ async function embed(env:Env, texts:string[]) {
   if (!out?.data || out.data.length!==texts.length || out.data.some(v=>v.length!==768)) throw new Error("Workers AI returned an unexpected embedding shape.");
   return out.data;
 }
-async function search(env:Env, query:string, limit:number) {
+async function search(env:Env, query:string, limit:number): Promise<Record<string,unknown>[]> {
   const vector = (await embed(env,[query]))[0];
   const semantic = await env.VECTORIZE.query(vector,{topK:Math.min(50,limit*4),returnMetadata:"all"});
   const terms = query.replace(/[^\p{L}\p{N}_ ]/gu," ").trim().split(/\s+/).filter(Boolean).join(" OR ");
