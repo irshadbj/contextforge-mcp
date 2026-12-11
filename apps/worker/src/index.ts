@@ -19,6 +19,34 @@ const allowedExtensions = new Set([
   "csv", "xls", "xlsx", "jpg", "jpeg", "png"
 ]);
 
+const mimeTypes: Record<string, string> = {
+  pdf: "application/pdf",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  csv: "text/csv",
+  txt: "text/plain",
+  md: "text/markdown",
+  html: "text/html",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png"
+};
+
+async function hasExpectedFileSignature(file: File, extension: string): Promise<boolean> {
+  const bytes = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+  const startsWith = (signature: number[]) => signature.every((value, index) => bytes[index] === value);
+  if (extension === "pdf") return new TextDecoder().decode(bytes.slice(0, 5)) === "%PDF-";
+  if (["pptx", "docx", "xlsx"].includes(extension)) return startsWith([0x50, 0x4b, 0x03, 0x04]);
+  if (["ppt", "doc", "xls"].includes(extension)) return startsWith([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+  if (extension === "png") return startsWith([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (extension === "jpg" || extension === "jpeg") return startsWith([0xff, 0xd8, 0xff]);
+  return !bytes.includes(0);
+}
+
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -219,16 +247,20 @@ async function handleUpload(request: Request, env: Env): Promise<Response> {
   const file = form.get("file");
   if (file === null || typeof file === "string") return json({ error: "Expected multipart field named 'file'." }, 400);
 
-  const maxBytes = Number(env.MAX_UPLOAD_MB || 25) * 1024 * 1024;
+  const configuredMaxMb = Number(env.MAX_UPLOAD_MB || 25);
+  const maxBytes = (Number.isFinite(configuredMaxMb) && configuredMaxMb > 0 ? configuredMaxMb : 25) * 1024 * 1024;
   if (file.size < 1 || file.size > maxBytes) return json({ error: "File exceeds the configured upload limit." }, 413);
   const extension = file.name.split(".").pop()?.toLowerCase() || "";
   if (!allowedExtensions.has(extension)) return json({ error: "Unsupported file extension." }, 415);
+  if (!(await hasExpectedFileSignature(file, extension))) {
+    return json({ error: "File contents do not match the selected file extension." }, 415);
+  }
 
   const id = crypto.randomUUID();
   const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 180);
   const key = "uploads/" + id + "/" + safeName;
   await env.MATERIALS.put(key, file.stream(), {
-    httpMetadata: { contentType: file.type || "application/octet-stream" },
+    httpMetadata: { contentType: mimeTypes[extension] || "application/octet-stream" },
     customMetadata: { originalName: file.name, documentId: id }
   });
 
@@ -241,7 +273,7 @@ async function handleUpload(request: Request, env: Env): Promise<Response> {
         title: file.name.replace(/\.[^.]+$/, ""),
         file_name: file.name,
         storage_key: key,
-        mime_type: file.type || "application/octet-stream",
+        mime_type: mimeTypes[extension] || "application/octet-stream",
         file_size_bytes: file.size,
         status: "uploaded",
         collection: String(form.get("collection") || "Unsorted").slice(0, 100)
