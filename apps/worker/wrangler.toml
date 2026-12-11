@@ -41,3 +41,8 @@ dead_letter_queue = "contextforge-ingestion-dlq"
 APP_NAME = "ContextForge MCP"
 MAX_UPLOAD_MB = "25"
 EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5"
+
+# Document parsing and embedding happen in queue consumers.
+# Requires the Workers Paid plan for this CPU allowance and Vectorize.
+[limits]
+cpu_ms = 300000
