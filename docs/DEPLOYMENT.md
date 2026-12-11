@@ -1,45 +1,83 @@
 # Deployment guide
 
-This is the initial deployment baseline. The dashboard and MCP service are separate applications.
+ContextForge uses a split architecture:
+
+- **Cloudflare Worker** — authenticated Streamable HTTP MCP endpoint and R2 upload endpoint.
+- **Cloudflare R2** — private source-file storage.
+- **Supabase PostgreSQL + pgvector** — document metadata, extracted chunks, full-text indexes, and embeddings.
+- **Vercel / Next.js Node runtime** — document parsing and embedding pipeline.
 
 ## 1. Supabase database
 
 1. Create a Supabase project.
 2. Open **SQL Editor** and run `database/schema.sql`.
-3. Copy the project URL and service-role key. Keep the service-role key private.
+3. If you already ran an earlier version of the schema, run `database/migrations/002_hybrid_search.sql`.
+4. Copy the project URL and service-role key. Keep the service-role key private.
 
-The schema enables pgvector and PostgreSQL full-text search. The initial search RPC uses full-text search; the vector column is reserved for the embedding pipeline.
+The schema enables pgvector, PostgreSQL full-text search, and a hybrid retrieval function. Embedding dimensions are 1536, matching the default `text-embedding-3-small` model.
 
 ## 2. Cloudflare R2
 
 1. Create a private R2 bucket named `contextforge-materials`.
 2. Do not enable public bucket access.
-3. The Worker accesses the bucket through its `MATERIALS` binding.
+3. Create an R2 API token with Object Read & Write permissions scoped to this bucket.
+4. Record the Account ID, Access Key ID, and Secret Access Key.
+5. The Worker accesses the bucket through its `MATERIALS` binding; the Vercel ingestion service accesses it using the S3-compatible endpoint.
 
-## 3. Cloudflare Worker
+## 3. Deploy the Vercel dashboard and ingestion service
 
-Install dependencies from the repository root:
+1. Import `irshadbj/contextforge-mcp` into Vercel.
+2. Set the Root Directory to `apps/dashboard`.
+3. Use the Next.js framework preset and Node.js runtime.
+4. Add these server-side environment variables:
+
+| Variable | Value |
+|---|---|
+| `SUPABASE_URL` | Your Supabase project URL |
+| `SUPABASE_SERVICE_ROLE_KEY` | Supabase service-role key |
+| `R2_ACCOUNT_ID` | Cloudflare account ID |
+| `R2_ACCESS_KEY_ID` | R2 API access key |
+| `R2_SECRET_ACCESS_KEY` | R2 API secret |
+| `R2_BUCKET_NAME` | `contextforge-materials` |
+| `OPENAI_API_KEY` | API key used for embeddings |
+| `EMBEDDING_MODEL` | `text-embedding-3-small` |
+| `INGESTION_SECRET` | Long random shared secret |
+
+Do not prefix any of these secrets with `NEXT_PUBLIC_`.
+
+The ingestion endpoint is `https://YOUR-VERCEL-DOMAIN/api/ingest`. It accepts a JSON body containing `document_id` and requires `Authorization: Bearer INGESTION_SECRET`.
+
+The parser currently handles:
+- PDF, with page-number provenance.
+- PPTX, with slide-number provenance.
+- DOCX, with document-body provenance.
+- XLSX, XLS, and CSV, with worksheet provenance.
+- TXT, Markdown, and HTML.
+
+Legacy binary DOC/PPT and image-only files require conversion or OCR and are explicitly marked as failed with an explanatory error. OCR is not yet connected. PDF pages with no selectable text are reported as requiring OCR rather than indexed as empty.
+
+The ingestion process retrieves the original file from R2, extracts text, chunks it with overlap, creates 1536-dimensional embeddings, stores chunks in Supabase, and marks the document as `indexed`. The endpoint is synchronous and configured for a 60-second Vercel function duration; very large books may need a background job/queue worker in a later stage.
+
+## 4. Cloudflare Worker
+
+Create a private R2 bucket named `contextforge-materials` and deploy the Worker:
 
 ```bash
 corepack enable
 pnpm install
-```
-
-From `apps/worker`, set secrets:
-
-```bash
+cd apps/worker
 pnpm exec wrangler secret put SUPABASE_URL
 pnpm exec wrangler secret put SUPABASE_SERVICE_ROLE_KEY
 pnpm exec wrangler secret put ADMIN_API_KEY
+pnpm exec wrangler secret put OPENAI_API_KEY
+pnpm exec wrangler secret put INGESTION_SECRET
+pnpm exec wrangler secret put INGESTION_URL
+pnpm deploy
 ```
 
-Use a long random value for `ADMIN_API_KEY`. Do not put it in frontend variables.
+When prompted for `INGESTION_URL`, enter the full Vercel URL ending in `/api/ingest`. Use the exact same `INGESTION_SECRET` value configured in Vercel. Use a long random value for `ADMIN_API_KEY`.
 
-Deploy:
-
-```bash
-pnpm deploy:worker
-```
+The Worker is configured with an R2 binding named `MATERIALS` in `apps/worker/wrangler.toml`.
 
 Health check: `https://YOUR-WORKER.workers.dev/health`
 
@@ -47,39 +85,38 @@ MCP endpoint: `https://YOUR-WORKER.workers.dev/mcp`
 
 Protected upload endpoint: `https://YOUR-WORKER.workers.dev/api/upload` (multipart form field `file`, optional `collection`, Authorization: Bearer ADMIN_API_KEY).
 
-The upload endpoint currently accepts PDF, PPT/PPTX, DOC/DOCX, TXT, MD, HTML, CSV, XLS/XLSX, JPG/JPEG, and PNG files up to 25 MB by default. It stores the original file in R2 and inserts a document record. Extraction and indexing are not yet implemented; documents remain in `uploaded` state until the ingestion pipeline is added.
+The upload endpoint accepts PDF, PPT/PPTX, DOC/DOCX, TXT, MD, HTML, CSV, XLS/XLSX, JPG/JPEG, and PNG files up to 25 MB by default. It stores the original file in R2 and inserts a document record. Use the MCP `process_document` tool with the returned document UUID to start extraction and indexing.
 
-## 4. Vercel dashboard
+## 5. MCP tools
 
-Create a Vercel project connected to this GitHub repository. Set the Root Directory to `apps/dashboard`.
+Configure your MCP client with the Worker URL and the Worker `ADMIN_API_KEY` as a Bearer token.
 
-Set this environment variable:
+Initial tools:
+- `search_knowledge` — hybrid semantic + keyword search when the embedding key is configured; otherwise full-text search.
+- `list_knowledge_documents` — list uploaded and indexed study documents.
+- `get_document` — retrieve document metadata.
+- `get_study_context` — retrieve a source-grounded context pack with page/slide references.
+- `list_collections` — list knowledge collections.
+- `process_document` — trigger extraction and embedding for an uploaded document through the protected Vercel ingestion endpoint.
 
-- `NEXT_PUBLIC_MCP_URL` = the Worker MCP endpoint, including `/mcp`.
+## 6. Test the ingestion endpoint
 
-Build command: `npm run build` (or allow framework detection).
+After deploying Vercel and configuring its environment variables, test with a document UUID that already exists in the `documents` table:
 
-The dashboard is currently a read-only product/connection overview. The secure upload UI will be added after a user-authentication model is selected; do not expose the Worker admin key to the browser.
-
-## 5. MCP client example
-
-For a client that supports Streamable HTTP, configure the server URL as:
-
-```text
-https://YOUR-WORKER.workers.dev/mcp
+```bash
+curl -X POST "https://YOUR-VERCEL-DOMAIN/api/ingest" \
+  -H "Authorization: Bearer YOUR_INGESTION_SECRET" \
+  -H "Content-Type: application/json" \
+  -d '{"document_id":"YOUR-DOCUMENT-UUID"}'
 ```
 
-The initial tools are:
-- `search_knowledge`
-- `list_knowledge_documents`
-- `get_document`
-- `get_study_context`
-- `list_collections`
+A successful response includes the document ID, indexed status, number of sections, number of chunks, and extracted character count.
 
-## 6. Required next stages
+## 7. Security and operational notes
 
-1. Add a server-side document ingestion service (PDF/PPTX/DOCX parsing, OCR for scans, chunking, page/slide provenance).
-2. Add an embedding provider and populate the vector column; switch retrieval to hybrid full-text + vector ranking.
-3. Add authenticated users, document ownership, and owner-scoped RLS policies.
-4. Add a dashboard upload flow that sends files through a server-side route; never expose `ADMIN_API_KEY` or the Supabase service-role key to the browser.
-5. Add tests, rate limits, upload quotas, retention controls, and audit logs.
+- Keep the R2 bucket private.
+- Keep the Supabase service-role key, R2 credentials, OpenAI key, Worker admin key, and ingestion secret in server-side secret stores only.
+- Do not commit `.env`, `.dev.vars`, API tokens, or study files.
+- The initial model is a single-admin deployment. Add per-user authentication, ownership columns, and owner-scoped RLS before allowing multiple users.
+- Apply upload quotas, rate limits, file scanning, retention rules, and audit logs before production use.
+- OCR and asynchronous queue processing are follow-up features. Do not treat image-only scans as successfully indexed.
