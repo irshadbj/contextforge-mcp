@@ -128,9 +128,11 @@ export default function Home() {
       const sections = await extractSections(file);
       const total = sections.reduce((sum, section) => sum + section.text.length, 0);
       if (!sections.length || total > 500_000) throw new Error("No selectable text was found, or extracted text exceeds the 500,000-character indexing limit. Scanned PDFs require OCR.");
-      setMessage("Saving the original file to private storage…");
-      const form = new FormData(); form.set("file", file); form.set("collection", collection);
-      const response = await fetch("/api/upload", { method: "POST", body: form });
+      setMessage("Saving document details; the original file stays on your device…");
+      const response = await fetch("/api/upload", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ file_name: file.name, file_size_bytes: file.size, collection })
+      });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Upload failed.");
       setMessage("Indexing extracted text in D1…");
@@ -192,7 +194,7 @@ export default function Home() {
       </header>
       <section className="hero">
         <p className="eyebrow">KNOWLEDGE WORKSPACE</p><h1>Your materials.<br/>Ready for retrieval.</h1>
-        <p className="muted">Extract text locally in your browser, store original files privately in R2, and search indexed passages through MCP.</p>
+        <p className="muted">Extract text locally in your browser, keep original files on your device, and search indexed passages through MCP.</p>
       </section>
       <section className="panel">
         <div className="sectionHead"><div><p className="eyebrow">ADD MATERIAL</p><h2>Upload a document</h2></div><span className="tag">Private storage</span></div>
@@ -221,7 +223,7 @@ export default function Home() {
           ))}
         </div>
       </section>
-      <footer className="footer">ContextForge MCP · Original files stay in your private R2 bucket. Search uses D1 full-text indexing.</footer>
+      <footer className="footer">ContextForge MCP · Original files stay on your device; only extracted text and document details are stored in D1. Search uses D1 full-text indexing.</footer>
     </main>
   );
 }
