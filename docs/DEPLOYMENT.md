@@ -91,7 +91,7 @@ MCP endpoint: `https://YOUR-WORKER.workers.dev/mcp`
 
 Protected upload endpoint: `https://YOUR-WORKER.workers.dev/api/upload` (multipart form field `file`, optional `collection`, Authorization: Bearer ADMIN_API_KEY).
 
-The upload endpoint accepts PDF, PPT/PPTX, DOC/DOCX, TXT, MD, HTML, CSV, XLS/XLSX, JPG/JPEG, and PNG files up to 25 MB by default. It stores the original file in R2 and inserts a document record. Use the MCP `process_document` tool with the returned document UUID to start extraction and indexing.
+The upload endpoint accepts PDF, PPT/PPTX, DOC/DOCX, TXT, MD, HTML, CSV, XLS/XLSX, JPG/JPEG, and PNG files up to 25 MB by default. It checks basic file signatures and sets MIME metadata from the extension; this is a sanity check, not a malware scanner. It stores the original file in R2 and inserts a document record. Use the MCP `process_document` tool with the returned document UUID to start extraction and indexing.
 
 ## 5. MCP tools and protocol
 
