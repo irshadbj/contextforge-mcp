@@ -244,8 +244,8 @@ function createMcpServer(env: Env) {
 async function handleUpload(request: Request, env: Env): Promise<Response> {
   if (!authorized(request, env)) return json({ error: "Unauthorized" }, 401);
   const form = await request.formData();
-  const file = form.get("file");
-  if (file === null || typeof file === "string") return json({ error: "Expected multipart field named 'file'." }, 400);
+  const file = form.get("file") as File | null;
+  if (!file || typeof file !== "object") return json({ error: "Expected multipart field named 'file'." }, 400);
 
   const configuredMaxMb = Number(env.MAX_UPLOAD_MB || 25);
   const maxBytes = (Number.isFinite(configuredMaxMb) && configuredMaxMb > 0 ? configuredMaxMb : 25) * 1024 * 1024;
