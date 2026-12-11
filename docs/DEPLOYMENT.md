@@ -1,6 +1,6 @@
 # Deploy ContextForge on Cloudflare Free
 
-This guide helps you deploy your own private ContextForge study library using Cloudflare Workers, D1, and R2. The project is designed for Cloudflare's Free plan, subject to the current account quotas and limits.
+This guide helps you deploy your own private ContextForge study library using Cloudflare Workers and D1. The project is designed for Cloudflare's Free plan, subject to the current account quotas and limits.
 
 You will need a Cloudflare account, Node.js 20.19 or newer, pnpm, and a computer on which you can run the deployment commands.
 
@@ -8,11 +8,10 @@ You will need a Cloudflare account, Node.js 20.19 or newer, pnpm, and a computer
 
 - **Workers** serves the dashboard, API, and MCP endpoint.
 - **D1** stores document metadata, extracted passages, and the full-text search index.
-- **R2** stores original study files in a private bucket.
 
 Document extraction takes place in the browser. ContextForge does not use Vectorize, Workers AI, Queues, or a paid Worker CPU allowance. Search is full-text keyword search, not semantic search.
 
-Cloudflare's Free plan includes quotas rather than unlimited usage. Current allowances and overage policies can change. Review the [Cloudflare Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/), [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/), and [R2 pricing](https://developers.cloudflare.com/r2/pricing/) before deploying. R2 usage beyond the free allowance may be billable.
+Cloudflare's Free plan includes quotas rather than unlimited usage. Current allowances and overage policies can change. Review the [Cloudflare Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) and [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/) before deploying.
 
 ## 1. Prepare the project
 
@@ -52,15 +51,7 @@ Every deployment must use its own D1 database ID. Do not commit your real ID to 
 
 D1 stores collections, document records, extracted text, and the FTS5 index.
 
-## 3. Create a private R2 bucket
-
-1. In the Cloudflare dashboard, open **R2 Object Storage**.
-2. Create a bucket named `contextforge-materials`.
-3. Keep the bucket private. Do not enable public access.
-
-The Worker uses its R2 binding; you do not need to create S3 access keys. Keep an eye on your storage and operation usage so it stays within the included allowance.
-
-## 4. Configure Worker secrets
+## 3. Configure Worker secrets
 
 ContextForge needs three separate secrets:
 
@@ -97,7 +88,7 @@ pnpm --dir apps/worker exec wrangler secret bulk .dev.vars
 
 Keep `.dev.vars` private. Never commit it. The same file can be used for local development.
 
-## 5. Apply the D1 migration
+## 4. Apply the D1 migration
 
 From the repository root, run:
 
@@ -107,7 +98,7 @@ pnpm db:remote
 
 This creates the collections, document, chunk, and FTS5 tables. If Wrangler cannot find the database, verify that the database ID in `apps/worker/wrangler.toml` belongs to the Cloudflare account you are signed in to.
 
-## 6. Build and deploy
+## 5. Build and deploy
 
 Run:
 
@@ -121,7 +112,7 @@ The command builds the dashboard and deploys it as Worker assets alongside the A
 https://contextforge.YOUR-SUBDOMAIN.workers.dev
 ```
 
-## 7. Upload and index study materials
+## 6. Upload and index study materials
 
 1. Open your Worker URL in a browser.
 2. Sign in with your `DASHBOARD_PASSWORD`.
@@ -129,7 +120,7 @@ https://contextforge.YOUR-SUBDOMAIN.workers.dev
 4. Choose a collection and select **Upload and index**.
 5. Keep the browser tab open until extraction and indexing finish.
 
-The browser extracts the text and sends the extracted passages to the Worker. The original file is stored in private R2; searchable text and citations are stored in D1.
+The browser extracts the text locally and sends only the extracted passages and file metadata to the Worker. The original file is never uploaded and remains on the user's device. Searchable text, document details, and citations are stored in D1. Keep a separate backup of your original files; ContextForge cannot restore or download them.
 
 Current limits:
 - Original file size: 25 MB.
@@ -138,12 +129,12 @@ Current limits:
 - Legacy DOC/PPT files must be converted to DOCX/PPTX.
 
 Document statuses:
-- `uploaded` — original file saved; indexing has not completed.
+- `uploaded` — document details saved; indexing has not completed.
 - `processing` — extracted text is being indexed.
 - `indexed` — passages are available for search.
 - `failed` — indexing failed; check the error shown in the dashboard.
 
-## 8. Connect an MCP client
+## 7. Connect an MCP client
 
 Use the endpoint:
 
@@ -167,7 +158,7 @@ Available MCP tools:
 - `list_collections` — list collections.
 - `process_document` — re-index a document from its saved extracted text.
 
-## 9. Verify the deployment
+## 8. Verify the deployment
 
 | Address | Expected result |
 |---|---|
@@ -177,12 +168,11 @@ Available MCP tools:
 
 Upload a small text-based PDF or presentation, wait for the `indexed` status, and ask your MCP client a question that uses words found in the document. Confirm that the retrieved passages include the correct page or slide citations.
 
-## 10. Security and usage notes
+## 9. Security and usage notes
 
-- Keep your R2 bucket private.
 - Never publish `ADMIN_API_KEY`, `DASHBOARD_PASSWORD`, or `SESSION_SECRET`.
 - Do not commit `.dev.vars`, `.env`, or deployment-specific credentials.
 - Each deployment is a private, single-administrator instance. Do not share administrator credentials.
 - Search uses exact full-text matching; it does not infer related concepts the way semantic search can.
-- Monitor Cloudflare D1 and R2 usage. Free quotas are limited and usage beyond included allowances may incur charges.
-- Back up D1 and R2 independently.
+- Monitor Cloudflare Workers and D1 usage. Free quotas are limited and usage beyond included allowances may incur charges.
+- Back up D1 and keep separate copies of the original study files on your own devices.
