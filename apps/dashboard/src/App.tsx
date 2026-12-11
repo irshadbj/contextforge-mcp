@@ -31,7 +31,7 @@ async function extractSections(file: File): Promise<Section[]> {
   const ext = file.name.split(".").pop()?.toLowerCase() || "";
   if (ext === "pdf") {
     const data = new Uint8Array(await file.arrayBuffer());
-    const pdf = await pdfjsLib.getDocument({ data, isEvalSupported: false }).promise;
+    const pdf = await pdfjsLib.getDocument({ data }).promise;
     const sections: Section[] = [];
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
       const page = await pdf.getPage(pageNumber);
