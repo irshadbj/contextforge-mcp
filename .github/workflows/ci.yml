@@ -2,12 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, cloudflare-only-migration]
   pull_request:
     branches: [main]
 
 jobs:
-  typecheck:
+  typecheck-and-build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,6 +17,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: pnpm
       - run: pnpm install --no-frozen-lockfile
-      - run: pnpm -r typecheck
-      - run: pnpm --filter @contextforge/dashboard build
+      - run: pnpm --dir apps/dashboard typecheck
+      - run: pnpm --dir apps/dashboard build
+      - run: pnpm --dir apps/worker typecheck
