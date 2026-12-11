@@ -78,7 +78,7 @@ async function indexSections(env:Env,id:string,sections:Section[]) {
   if(!Array.isArray(sections)||sections.length<1||sections.length>5000) throw new Error("No valid extracted sections were supplied.");
   const normalized=sections.map((s)=>({text:typeof s.text==="string"?clean(s.text):"",location:typeof s.location==="string"?s.location.slice(0,200):"Document",page:Number.isInteger(s.page)?s.page:undefined,slide:Number.isInteger(s.slide)?s.slide:undefined,section:typeof s.section==="string"?s.section.slice(0,200):undefined})).filter(s=>s.text);
   const total=normalized.reduce((n,s)=>n+s.text.length,0);
-  if(!normalized.length||total>2_000_000) throw new Error("Extracted text is empty or exceeds the 2 MB indexing limit.");
+  if(!normalized.length||total>500_000) throw new Error("Extracted text is empty or exceeds the 500,000-character indexing limit.");
   const chunks=makeChunks(normalized,id,crypto.randomUUID(),doc.title);
   if(!chunks.length) throw new Error("No usable text chunks were produced.");
   const job=chunks[0].job_id;
