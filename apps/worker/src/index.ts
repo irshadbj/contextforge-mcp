@@ -119,8 +119,8 @@ async function enqueue(env:Env,id:string) {
 }
 async function upload(request:Request,env:Env) {
   if(!await session(request,env)) return json({error:"Authentication required."},401);
-  const form=await request.formData(); const file=form.get("file");
-  if(!file || typeof file === "string") return json({error:"Choose a file."},400);
+  const form=await request.formData(); const file=form.get("file") as File | null;
+  if(!file) return json({error:"Choose a file."},400);
   const max=(Number(env.MAX_UPLOAD_MB)||25)*1024*1024;
   if(file.size<1||file.size>max) return json({error:"File exceeds upload limit."},413);
   const ext=file.name.split(".").pop()?.toLowerCase()||"";
