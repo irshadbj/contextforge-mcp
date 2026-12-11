@@ -22,4 +22,3 @@ migrations_dir = "migrations"
 [vars]
 APP_NAME = "ContextForge MCP"
 MAX_UPLOAD_MB = "25"
-EMBEDDING_MODEL = "@cf/baai/bge-base-en-v1.5"
