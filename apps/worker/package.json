@@ -1,19 +1,26 @@
 {
   "name": "@contextforge/worker",
   "private": true,
-  "version": "0.2.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "db:local": "wrangler d1 migrations apply contextforge-db --local",
+    "db:remote": "wrangler d1 migrations apply contextforge-db --remote"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.5.0",
-    "zod": "4.6.7"
+    "zod": "4.6.7",
+    "pdf-parse": "2.4.5",
+    "mammoth": "1.10.0",
+    "jszip": "3.10.1",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "4.20250525.0",
+    "@types/node": "22.15.29",
     "typescript": "5.8.3",
     "wrangler": "4.19.1"
   }
