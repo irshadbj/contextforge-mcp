@@ -1,85 +1,85 @@
 # ContextForge MCP
 
-ContextForge is a private, source-grounded study library for AI assistants. Upload your study materials, let ContextForge extract and index their contents, and retrieve relevant passages with page or slide references through the Model Context Protocol (MCP).
+ContextForge is a private, source-grounded study library for AI assistants. Upload study materials, extract their text in your browser, and retrieve matching passages with page or slide citations through the Model Context Protocol (MCP).
 
 ## What it does
 
-- Stores original study files in a private object-storage bucket.
-- Extracts text from PDFs, presentations, word-processing files, spreadsheets, and text documents.
+- Extracts text from PDFs, presentations, word-processing files, spreadsheets, and text documents in the browser.
 - Preserves page and slide locations where the source format provides them.
-- Combines semantic retrieval with full-text search.
+- Indexes extracted passages in Cloudflare D1 using SQLite FTS5 full-text search.
 - Provides a web dashboard for uploading, organizing, and indexing materials.
 - Exposes the library to compatible AI assistants through an authenticated MCP endpoint.
 
-## Architecture
+## Cloudflare architecture
 
-ContextForge runs on Cloudflare:
+ContextForge is designed to run on the Cloudflare Free plan within the applicable account quotas:
 
 - **Workers** — serves the dashboard, application API, and Streamable HTTP MCP endpoint.
-- **D1** — stores collections, document metadata, extracted text chunks, indexing jobs, and full-text search data.
-- **R2** — privately stores original study files.
-- **Vectorize** — provides semantic vector search.
-- **Workers AI** — creates embeddings with `@cf/baai/bge-base-en-v1.5`.
-- **Queues** — processes document indexing in the background and retries failed jobs.
+- **D1** — stores collections, document metadata, extracted text chunks, and the FTS5 search index.
 
-The dashboard is a React/Vite application served by the same Worker as the API and MCP endpoint.
+Document parsing happens in the user's browser. The Worker receives extracted text and writes searchable chunks to D1. ContextForge does not require Vectorize, Workers AI, Queues, or a paid CPU allowance.
+
+Cloudflare Free plan quotas and policies can change. Check current Workers and D1 limits before deploying or indexing a large library. This design does not use object storage and does not require an R2 subscription.
 
 ## Supported materials
 
 | Format | Extraction |
 |---|---|
-| PDF | Page-level text and page references |
+| PDF | Browser-based text extraction with page references |
 | PPTX | Slide text and slide references |
 | DOCX | Document text |
 | XLSX / XLS / CSV | Worksheet and table text |
 | TXT / Markdown | Plain text |
-| HTML | Main text extraction |
-| DOC / PPT (legacy) | Convert to DOCX / PPTX first |
-| Scanned PDFs and images | OCR integration required; not yet included |
+| HTML | Visible page text |
+| Scanned PDFs | Not included; OCR is required |
+| Legacy DOC / PPT | Convert to DOCX / PPTX first |
 
-Original files remain private in R2. Extracted chunks are stored in D1 and their embeddings are stored in Vectorize. When a document is re-indexed, the new index is activated only after its chunks and vectors have been written successfully.
+Original files stay on each user's device and are not uploaded to the server. Text extraction runs locally in the browser; only extracted passages, document details, and page/slide metadata are sent to the Worker and stored in D1. Keep a separate local backup of every source file.
+
+## Search behavior
+
+Search uses **D1 FTS5 full-text keyword matching**. It is not vector or semantic search: a query generally needs to contain words that also occur in the source material. This design avoids paid vector infrastructure and keeps the deployment simpler.
 
 ## MCP tools
 
-- `search_knowledge` — hybrid semantic and keyword search.
-- `get_study_context` — retrieves source-grounded passages with page or slide citations.
-- `list_knowledge_documents` — lists study materials and indexing status.
-- `get_document` — returns document metadata.
-- `list_collections` — lists study-material collections.
-- `process_document` — queues a document for extraction and indexing.
+- `search_knowledge` — search indexed materials using full-text keyword matching.
+- `get_study_context` — retrieve source-grounded passages with page or slide citations.
+- `list_knowledge_documents` — list study materials and indexing status.
+- `get_document` — return document metadata.
+- `list_collections` — list study-material collections.
+- `process_document` — re-index a document from its saved extracted text.
 
 ## Repository layout
 
-- `apps/worker/` — Cloudflare Worker, MCP endpoint, application API, queue consumer, D1 migrations, and Cloudflare bindings.
-- `apps/dashboard/` — React/Vite dashboard, built and served as Worker assets.
+- `apps/worker/` — Cloudflare Worker, MCP endpoint, application API, and D1 migrations.
+- `apps/dashboard/` — React/Vite dashboard and browser-based document extraction.
 - `docs/DEPLOYMENT.md` — step-by-step setup and deployment guide.
 
 ## Quick start
 
-For a complete walkthrough, including Cloudflare resource creation, secret configuration, deployment, and MCP client setup, follow the [Deployment Guide](docs/DEPLOYMENT.md).
+For the complete walkthrough, see the [Cloudflare deployment guide](docs/DEPLOYMENT.md).
 
-At a high level:
-
-1. Create the Cloudflare resources listed in the deployment guide.
-2. Add your D1 database ID to `apps/worker/wrangler.toml`.
-3. Configure `ADMIN_API_KEY`, `DASHBOARD_PASSWORD`, and `SESSION_SECRET` as Worker secrets.
-4. Install dependencies with `pnpm install`.
-5. Apply the D1 migrations with `pnpm db:remote`.
-6. Build and deploy with `pnpm run deploy`.
-7. Open your Worker URL and connect your MCP client to its `/mcp` endpoint.
+1. Create a Cloudflare D1 database.
+2. Add your own D1 database ID to `apps/worker/wrangler.toml`.
+3. Configure the three Worker secrets.
+4. Install dependencies and apply the D1 migration.
+5. Build and deploy the Worker and dashboard.
+6. Open the dashboard and connect your MCP client to the `/mcp` endpoint.
 
 ## Security
 
-- Keep the R2 bucket private.
 - Store credentials as encrypted Worker secrets. Never place them in source control or browser assets.
 - The dashboard uses an HttpOnly, Secure, SameSite=Strict signed session cookie.
 - The MCP endpoint requires an Authorization Bearer token.
-- The current dashboard is intended for one administrator per deployment. It does not yet provide separate user accounts, ownership, or per-user authorization.
-- Before production use, consider upload quotas, malware scanning, rate limiting, backups, and audit logging.
+- Each person or organization should deploy and manage its own private instance. The current dashboard is for one administrator and does not provide separate user accounts or per-user authorization.
+- Consider upload quotas, malware scanning, rate limiting, backups, and audit logging before production use.
 
 ## Current limitations
 
+- Search is keyword-based, not semantic.
 - OCR for scanned PDFs and images is not included.
 - Legacy binary DOC/PPT files must be converted to DOCX/PPTX.
-- The current embedding model is English-focused; evaluate multilingual retrieval before using large Urdu or other non-English collections.
-- Queue processing is asynchronous, so the dashboard may need to be refreshed to show the final indexing status.
+- Browser extraction is limited by the user's available memory and browser performance.
+- The dashboard currently limits extracted text to 500,000 characters per document.
+- Test retrieval quality with Urdu and other non-Latin scripts before relying on large multilingual collections.
+- Cloudflare Free plan quotas apply. Monitor D1 storage and read/write usage.

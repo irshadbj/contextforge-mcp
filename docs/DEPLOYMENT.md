@@ -1,87 +1,78 @@
-# Deploy ContextForge on Cloudflare
+# Deploy ContextForge on Cloudflare Free
 
-This guide walks you through setting up your own ContextForge instance. You do not need to be an experienced developer, but you will need a Cloudflare account, a computer with Node.js 20.19 or newer, and pnpm.
+This guide helps you deploy your own private ContextForge study library using Cloudflare Workers and D1. The project is designed for Cloudflare's Free plan, subject to the current account quotas and limits.
 
-ContextForge runs on Cloudflare Workers, D1, R2, Vectorize, Workers AI, and Queues. Your dashboard, API, and MCP endpoint are served by one Worker.
+You will need a Cloudflare account, Node.js 20.19 or newer, pnpm, and a computer on which you can run the deployment commands.
 
-## Before you start
+## What you are deploying
+
+- **Workers** serves the dashboard, API, and MCP endpoint.
+- **D1** stores document metadata, extracted passages, and the full-text search index.
+
+Document extraction takes place in the browser. ContextForge does not use Vectorize, Workers AI, Queues, or a paid Worker CPU allowance. Search is full-text keyword search, not semantic search.
+
+Cloudflare's Free plan includes quotas rather than unlimited usage. Current allowances and overage policies can change. Review the [Cloudflare Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) and [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/) before deploying.
+
+## 1. Prepare the project
 
 1. Create or sign in to your Cloudflare account.
 2. Install Node.js 20.19 or newer.
 3. Enable pnpm with `corepack enable`.
-4. Download or clone this repository to your computer.
+4. Download or clone this repository.
+5. Open a terminal in the repository's root folder.
 
-All resource names below are used by the project configuration. Keep them exactly as written unless you also update `apps/worker/wrangler.toml`.
+Install dependencies:
 
-## 1. Create the Cloudflare resources
+```bash
+corepack enable
+pnpm install
+```
 
-Open the [Cloudflare dashboard](https://dash.cloudflare.com/) and create the following resources.
+## 2. Create a D1 database
 
-### D1 database
+1. Open the [Cloudflare dashboard](https://dash.cloudflare.com/).
+2. Go to **Workers & Pages → D1 SQL Database**.
+3. Create a database named `contextforge-db`.
+4. Copy the database ID shown by Cloudflare.
+5. Open `apps/worker/wrangler.toml`.
+6. Replace only the `REPLACE_WITH_D1_DATABASE_ID` placeholder with your own database ID.
 
-1. Open **Workers & Pages → D1 SQL Database**.
-2. Create a database named `contextforge-db`.
-3. Copy its database ID.
-4. Open `apps/worker/wrangler.toml` in the repository.
-5. Replace `REPLACE_WITH_D1_DATABASE_ID` with the database ID you copied.
+Example configuration:
 
-The database stores collections, document details, extracted text, indexing jobs, and full-text search data.
+```toml
+[[d1_databases]]
+binding = "DB"
+database_name = "contextforge-db"
+database_id = "YOUR_D1_DATABASE_ID"
+migrations_dir = "migrations"
+```
 
-### R2 bucket
+Every deployment must use its own D1 database ID. Do not commit your real ID to a public fork; keep deployment-specific configuration private.
 
-1. Open **R2 Object Storage**.
-2. Create a bucket named `contextforge-materials`.
-3. Keep the bucket private. Do not enable public access.
+D1 stores collections, document records, extracted text, and the FTS5 index.
 
-R2 stores the original files you upload. The Worker accesses it through its configured binding, so you do not need to create S3 access keys.
+## 3. Configure Worker secrets
 
-### Vectorize index
+ContextForge needs three separate secrets:
 
-1. Open **Workers AI → Vectorize** (or **Storage & databases → Vectorize**, depending on your dashboard layout).
-2. Create an index named `contextforge-vectors`.
-3. Set the dimensions to **768**.
-4. Set the distance metric to **Cosine**.
-
-These settings must match the embedding model used by ContextForge.
-
-### Queues
-
-Open **Workers & Pages → Queues** and create these two queues:
-
-- `contextforge-ingestion`
-- `contextforge-ingestion-dlq`
-
-The first queue handles document indexing. The second receives messages that fail repeatedly.
-
-### Workers AI
-
-Make sure Workers AI is available for your Cloudflare account. ContextForge uses the model `@cf/baai/bge-base-en-v1.5` to create 768-dimensional embeddings.
-
-## 2. Set the secret values
-
-ContextForge needs three secrets:
-
-| Name | What it is used for |
+| Secret | Purpose |
 |---|---|
-| `ADMIN_API_KEY` | Authenticates MCP clients that connect to your knowledge library. |
-| `DASHBOARD_PASSWORD` | Password used to sign in to the web dashboard. |
-| `SESSION_SECRET` | Signs the dashboard's login session. Use a separate value from the other two. |
+| `ADMIN_API_KEY` | Bearer token used by MCP clients. |
+| `DASHBOARD_PASSWORD` | Password used to sign in to the dashboard. |
+| `SESSION_SECRET` | Secret used to sign dashboard login sessions. |
 
 Generate three different, long, random values. Do not reuse your Cloudflare password or another account password.
 
-### Option A — Add secrets in the Cloudflare dashboard
+### Option A — Cloudflare dashboard
 
-1. Open **Workers & Pages** and select the Worker named `contextforge`. If it has not been deployed yet, you can add the secrets after the first deployment.
+1. Open **Workers & Pages** and select the Worker named `contextforge` after its first deployment.
 2. Open **Settings → Variables and Secrets**.
-3. Select **Add** and choose the **Secret** type.
-4. Add each of the three names above with its own generated value.
-5. Select **Deploy** to apply the changes.
+3. Add each name above as a **Secret** and enter its unique value.
+4. Save and deploy the updated Worker.
 
-Make sure you choose **Secret**, not a plain-text variable.
+### Option B — Add all secrets from an environment file
 
-### Option B — Paste an environment file and upload all three secrets together
-
-Create a file named `.dev.vars` inside `apps/worker`. Paste this template into it, then replace every placeholder with a different, strong random value:
+Create `apps/worker/.dev.vars` with this content, replacing every placeholder:
 
 ```dotenv
 ADMIN_API_KEY="REPLACE_WITH_A_LONG_RANDOM_API_KEY"
@@ -89,74 +80,63 @@ DASHBOARD_PASSWORD="REPLACE_WITH_A_STRONG_DASHBOARD_PASSWORD"
 SESSION_SECRET="REPLACE_WITH_A_DIFFERENT_LONG_RANDOM_SECRET"
 ```
 
-From the repository root, run:
+Upload the secrets:
 
 ```bash
 pnpm --dir apps/worker exec wrangler secret bulk .dev.vars
 ```
 
-This uploads the values as encrypted Worker secrets. If you use this method for production, keep the file in a safe place and delete it from your computer when you no longer need it. Never commit it to Git.
+Keep `.dev.vars` private. Never commit it. The same file can be used for local development.
 
-For local development, the same `.dev.vars` file is read automatically by Wrangler. The repository includes `apps/worker/.dev.vars.example` as a reference template.
+## 4. Apply the D1 migration
 
-## 3. Install the project and create the database tables
-
-Open a terminal in the repository's root folder and run:
+From the repository root, run:
 
 ```bash
-corepack enable
-pnpm install
 pnpm db:remote
 ```
 
-The database command applies the project's D1 migrations. It creates the tables and full-text search index ContextForge needs. It also creates the initial `Unsorted` collection.
+This creates the collections, document, chunk, and FTS5 tables. If Wrangler cannot find the database, verify that the database ID in `apps/worker/wrangler.toml` belongs to the Cloudflare account you are signed in to.
 
-If the command reports that the D1 database cannot be found, check that the database ID in `apps/worker/wrangler.toml` is correct and that you are signed in to the intended Cloudflare account.
+## 5. Build and deploy
 
-## 4. Deploy ContextForge
-
-From the repository root, run:
+Run:
 
 ```bash
 pnpm run deploy
 ```
 
-This command builds the web dashboard and deploys the Worker with its dashboard assets, API, and MCP endpoint.
+The command builds the dashboard and deploys it as Worker assets alongside the API and MCP endpoint. Cloudflare will show a URL similar to:
 
-When deployment finishes, Cloudflare displays your Worker URL. It will look similar to:
+```text
+https://contextforge.YOUR-SUBDOMAIN.workers.dev
+```
 
-`https://contextforge.YOUR-SUBDOMAIN.workers.dev`
+## 6. Upload and index study materials
 
-## 5. Open the dashboard and upload study materials
+1. Open your Worker URL in a browser.
+2. Sign in with your `DASHBOARD_PASSWORD`.
+3. Choose a PDF, PPTX, DOCX, XLSX, XLS, CSV, TXT, Markdown, or HTML file.
+4. Choose a collection and select **Upload and index**.
+5. Keep the browser tab open until extraction and indexing finish.
 
-Open your Worker URL in a browser. Sign in with the value you set for `DASHBOARD_PASSWORD`.
+The browser extracts the text locally and sends only the extracted passages and file metadata to the Worker. The original file is never uploaded and remains on the user's device. Searchable text, document details, and citations are stored in D1. Keep a separate backup of your original files; ContextForge cannot restore or download them.
 
-Upload a supported file, choose a collection, and select **Index now**. The original file is stored privately in R2. ContextForge then sends an indexing job to the queue, extracts the text, creates embeddings, and updates the search index.
+Current limits:
+- Original file size: 25 MB.
+- Extracted text: 500,000 characters per document.
+- Scanned PDFs are not searchable because OCR is not included.
+- Legacy DOC/PPT files must be converted to DOCX/PPTX.
 
-Indexing happens in the background. Refresh the document list to check its status:
+Document statuses:
+- `uploaded` — document details saved; indexing has not completed.
+- `processing` — extracted text is being indexed.
+- `indexed` — passages are available for search.
+- `failed` — indexing failed; check the error shown in the dashboard.
 
-- `uploaded` — the file has been saved but not indexed yet.
-- `queued` — indexing is waiting to start.
-- `processing` — the file is being extracted and indexed.
-- `indexed` — the file is ready to search.
-- `failed` — indexing did not complete; check the displayed error.
+## 7. Connect an MCP client
 
-### Supported file types
-
-| File type | What ContextForge extracts |
-|---|---|
-| PDF | Text with page references |
-| PPTX | Text with slide references |
-| DOCX | Document text |
-| XLSX, XLS, CSV | Worksheet and table text |
-| TXT, Markdown | Plain text |
-| HTML | Main page text |
-
-Older `.doc` and `.ppt` files must be converted to DOCX or PPTX first. Scanned PDFs and image files need OCR; OCR is not included in the current version.
-
-## 6. Connect an MCP client
-
-Use this MCP endpoint:
+Use the endpoint:
 
 ```text
 https://YOUR-WORKER.workers.dev/mcp
@@ -168,36 +148,31 @@ Configure your MCP client with:
 - **Server URL:** `https://YOUR-WORKER.workers.dev/mcp`
 - **HTTP header:** `Authorization: Bearer YOUR_ADMIN_API_KEY`
 
-Replace the example URL and key with the values from your deployment.
+Replace the example hostname and key with your deployment's values.
 
-ContextForge provides these MCP tools:
+Available MCP tools:
+- `search_knowledge` — full-text keyword search.
+- `get_study_context` — retrieve passages with page or slide citations.
+- `list_knowledge_documents` — list documents and their indexing status.
+- `get_document` — inspect one document.
+- `list_collections` — list collections.
+- `process_document` — re-index a document from its saved extracted text.
 
-- `search_knowledge` — search indexed materials using semantic and keyword retrieval.
-- `get_study_context` — retrieve relevant passages with page or slide citations.
-- `list_knowledge_documents` — list uploaded materials and their indexing status.
-- `get_document` — inspect a document's details.
-- `list_collections` — list study-material collections.
-- `process_document` — request indexing for an uploaded document.
-
-## 7. Check that the service is working
-
-Open these addresses, replacing the example hostname with your Worker URL:
+## 8. Verify the deployment
 
 | Address | Expected result |
 |---|---|
 | `https://YOUR-WORKER.workers.dev/` | ContextForge dashboard |
-| `https://YOUR-WORKER.workers.dev/health` | JSON response showing `status: "ok"` |
-| `https://YOUR-WORKER.workers.dev/mcp` | MCP endpoint; requests without the Bearer key are rejected |
+| `https://YOUR-WORKER.workers.dev/health` | JSON status response |
+| `https://YOUR-WORKER.workers.dev/mcp` | Unauthorized response without the Bearer token |
 
-For a final test, upload a small PDF or presentation, wait until its status becomes `indexed`, then ask your MCP client a question that can be answered from that file. Check that the answer includes the correct page or slide reference.
+Upload a small text-based PDF or presentation, wait for the `indexed` status, and ask your MCP client a question that uses words found in the document. Confirm that the retrieved passages include the correct page or slide citations.
 
-## 8. Important security and operating notes
+## 9. Security and usage notes
 
-- Keep your R2 bucket private.
 - Never publish `ADMIN_API_KEY`, `DASHBOARD_PASSWORD`, or `SESSION_SECRET`.
-- Do not commit `.dev.vars`, `.env`, or any file containing real credentials.
-- The current dashboard is designed for one administrator. Each person or organization should deploy and manage its own private instance. It is not a shared multi-user service; do not give several people the same administrator credentials.
-- Set appropriate upload limits, backups, monitoring, and rate limits before relying on the service for important material.
-- D1 stores metadata and extracted text, R2 stores original files, and Vectorize stores embeddings. Back up D1 and R2 separately. You can rebuild the vector index from the original study files.
-- Vectorize and the configured queue CPU allowance may require a paid Cloudflare plan. Review Cloudflare's current plan limits and usage charges before deploying a production workload.
-- The current embedding model is English-focused. Test retrieval quality before indexing large collections of Urdu or other non-English material.
+- Do not commit `.dev.vars`, `.env`, or deployment-specific credentials.
+- Each deployment is a private, single-administrator instance. Do not share administrator credentials.
+- Search uses exact full-text matching; it does not infer related concepts the way semantic search can.
+- Monitor Cloudflare Workers and D1 usage. Free quotas are limited and usage beyond included allowances may incur charges.
+- Back up D1 and keep separate copies of the original study files on your own devices.

@@ -12,11 +12,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.5.0",
-    "zod": "4.6.7",
-    "pdf-parse": "2.4.5",
-    "mammoth": "1.10.0",
-    "jszip": "3.10.1",
-    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "4.20250525.0",
