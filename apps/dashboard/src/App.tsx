@@ -1,20 +1,82 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
+import pdfWorker from "pdfjs-dist/legacy/build/pdf.worker.mjs?url";
+import mammoth from "mammoth/mammoth.browser";
+import JSZip from "jszip";
+import * as XLSX from "xlsx";
 
+(pdfjsLib as typeof pdfjsLib & { GlobalWorkerOptions: { workerSrc: string } }).GlobalWorkerOptions.workerSrc = pdfWorker;
+
+type Section = { text: string; location: string; page?: number; slide?: number; section?: string };
 type DocumentRow = {
-  id: string;
-  title: string;
-  file_name: string;
-  file_size_bytes: number;
+  id: string; title: string; file_name: string; file_size_bytes: number;
   status: "uploaded" | "queued" | "processing" | "indexed" | "failed";
-  collection: string;
-  error_message?: string | null;
-  created_at: string;
+  collection: string; error_message?: string | null; created_at: string;
 };
 
 function formatBytes(bytes: number) {
   if (bytes < 1024) return bytes + " B";
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
   return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+}
+function clean(value: string) {
+  return value.replace(/\r/g, "").replace(/[\t ]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+function decodeXml(value: string) {
+  const node = new DOMParser().parseFromString("<textarea>"+value+"</textarea>", "text/html").querySelector("textarea");
+  return node?.value || value;
+}
+async function extractSections(file: File): Promise<Section[]> {
+  const ext = file.name.split(".").pop()?.toLowerCase() || "";
+  if (ext === "pdf") {
+    const data = new Uint8Array(await file.arrayBuffer());
+    const pdf = await pdfjsLib.getDocument({ data, isEvalSupported: false }).promise;
+    const sections: Section[] = [];
+    for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+      const page = await pdf.getPage(pageNumber);
+      const content = await page.getTextContent();
+      const text = clean(content.items.map((item) => "str" in item ? item.str : "").join(" "));
+      if (text) sections.push({ text, location: "Page " + pageNumber, page: pageNumber });
+    }
+    await pdf.destroy();
+    return sections;
+  }
+  if (ext === "pptx") {
+    const zip = await JSZip.loadAsync(await file.arrayBuffer());
+    const paths = Object.keys(zip.files).filter((path) => /^ppt\/slides\/slide\d+\.xml$/.test(path))
+      .sort((a,b) => Number(a.match(/slide(\d+)/)?.[1]) - Number(b.match(/slide(\d+)/)?.[1]));
+    const sections: Section[] = [];
+    for (const path of paths) {
+      const xml = await zip.file(path)!.async("text");
+      const slide = Number(path.match(/slide(\d+)/)?.[1]);
+      const text = clean([...xml.matchAll(/<a:t[^>]*>([\s\S]*?)<\/a:t>/g)].map((match) => decodeXml(match[1])).join(" "));
+      if (text) sections.push({ text, location: "Slide " + slide, slide });
+    }
+    return sections;
+  }
+  if (ext === "docx") {
+    const result = await mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() });
+    const text = clean(result.value);
+    return text ? [{ text, location: "Document body", section: "Document body" }] : [];
+  }
+  if (["xlsx","xls","csv"].includes(ext)) {
+    const workbook = XLSX.read(await file.arrayBuffer(), { type: "array", cellDates: true });
+    return workbook.SheetNames.map((name) => ({
+      text: clean(XLSX.utils.sheet_to_csv(workbook.Sheets[name], { blankrows: false })),
+      location: "Sheet: " + name, section: name
+    })).filter((section) => section.text);
+  }
+  if (["txt","md"].includes(ext)) {
+    const text = clean(await file.text());
+    return text ? [{ text, location: "Text", section: "Text" }] : [];
+  }
+  if (["html","htm"].includes(ext)) {
+    const parsed = new DOMParser().parseFromString(await file.text(), "text/html");
+    parsed.querySelectorAll("script,style,noscript").forEach((node) => node.remove());
+    const text = clean(parsed.body.textContent || "");
+    return text ? [{ text, location: "HTML content", section: "HTML content" }] : [];
+  }
+  throw new Error("This file type is not supported for browser-based extraction.");
 }
 
 export default function Home() {
@@ -30,121 +92,96 @@ export default function Home() {
 
   const loadDocuments = useCallback(async () => {
     const response = await fetch("/api/documents", { cache: "no-store" });
-    if (response.status === 401) {
-      setAuthenticated(false);
-      return;
-    }
+    if (response.status === 401) { setAuthenticated(false); return; }
     if (!response.ok) throw new Error(await response.text());
     setDocuments(await response.json());
   }, []);
 
   useEffect(() => {
-    fetch("/api/session").then((r) => r.json()).then(async (data) => {
+    fetch("/api/session").then((response) => response.json()).then(async (data) => {
       setAuthenticated(Boolean(data.authenticated));
       if (data.authenticated) {
-        try { await loadDocuments(); } catch (error) { setMessage(error instanceof Error ? error.message : "Could not load documents."); }
+        try { await loadDocuments(); }
+        catch (error) { setMessage(error instanceof Error ? error.message : "Could not load documents."); }
       }
     }).catch(() => setAuthenticated(false));
   }, [loadDocuments]);
 
   async function login(event: FormEvent) {
-    event.preventDefault();
-    setBusy(true);
-    setMessage("");
+    event.preventDefault(); setBusy(true); setMessage("");
     try {
-      const response = await fetch("/api/session", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ password })
-      });
+      const response = await fetch("/api/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password }) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Login failed.");
-      setAuthenticated(true);
-      setPassword("");
-      await loadDocuments();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Login failed.");
-    } finally {
-      setBusy(false);
-    }
+      setAuthenticated(true); setPassword(""); await loadDocuments();
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Login failed."); }
+    finally { setBusy(false); }
   }
 
   async function upload(event: FormEvent) {
     event.preventDefault();
     if (!file) return;
     if (file.size > 25 * 1024 * 1024) { setMessage("Maximum upload size is 25 MB."); return; }
-    setBusy(true);
-    setMessage("");
+    setBusy(true); setProcessingId("upload"); setMessage("Extracting text locally in your browser…");
     try {
-      const form = new FormData();
-      form.set("file", file);
-      form.set("collection", collection);
+      const sections = await extractSections(file);
+      const total = sections.reduce((sum, section) => sum + section.text.length, 0);
+      if (!sections.length || total > 2_000_000) throw new Error("No selectable text was found, or extracted text exceeds the 2 MB indexing limit. Scanned PDFs require OCR.");
+      setMessage("Saving the original file to private storage…");
+      const form = new FormData(); form.set("file", file); form.set("collection", collection);
       const response = await fetch("/api/upload", { method: "POST", body: form });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Upload failed.");
-      setMessage("Uploaded " + file.name + ". Select Index now to start background indexing.");
-      setFile(null);
-      await loadDocuments();
+      setMessage("Indexing extracted text in D1…");
+      const indexed = await fetch("/api/index", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ document_id: data.document.id, sections })
+      });
+      const result = await indexed.json();
+      if (!indexed.ok) throw new Error(result.error || "The file was uploaded, but indexing failed.");
+      setMessage("Indexed " + file.name + " (" + result.chunks + " searchable passages).");
+      setFile(null); await loadDocuments();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Upload failed.");
-    } finally {
-      setBusy(false);
-    }
+      setMessage(error instanceof Error ? error.message : "Upload or indexing failed.");
+      await loadDocuments().catch(() => undefined);
+    } finally { setBusy(false); setProcessingId(""); }
   }
 
-
   async function processDocument(documentId: string) {
-    setProcessingId(documentId);
-    setMessage("");
+    setProcessingId(documentId); setMessage("");
     try {
-      const response = await fetch("/api/process", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ document_id: documentId })
-      });
+      const response = await fetch("/api/process", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ document_id: documentId }) });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Indexing failed.");
-      setMessage(data.status === "queued" ? "Document added to the indexing queue. Refresh shortly to check its status." : "Indexing started.");
-      await loadDocuments();
+      setMessage("Document re-indexed successfully."); await loadDocuments();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Indexing failed.");
       await loadDocuments().catch(() => undefined);
-    } finally {
-      setProcessingId("");
-    }
+    } finally { setProcessingId(""); }
   }
 
   async function logout() {
-    await fetch("/api/session", { method: "DELETE" });
-    setAuthenticated(false);
-    setDocuments([]);
+    await fetch("/api/session", { method: "DELETE" }); setAuthenticated(false); setDocuments([]);
   }
-
-  const filtered = documents.filter((doc) =>
-    (doc.title + " " + doc.file_name + " " + doc.collection + " " + doc.status).toLowerCase().includes(query.toLowerCase())
-  );
+  const filtered = documents.filter((doc) => (doc.title + " " + doc.file_name + " " + doc.collection + " " + doc.status).toLowerCase().includes(query.toLowerCase()));
 
   if (authenticated === null) return <main className="shell"><div className="panel">Loading ContextForge…</div></main>;
-
-  if (!authenticated) {
-    return (
-      <main className="shell loginShell">
-        <div className="brand">◈ ContextForge</div>
-        <section className="panel loginPanel">
-          <p className="eyebrow">PRIVATE STUDY LIBRARY</p>
-          <h1>Welcome back.</h1>
-          <p className="muted">Sign in to manage your study materials and document index.</p>
-          <form onSubmit={login} className="stack">
-            <label htmlFor="password">Dashboard password</label>
-            <input id="password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
-            <button disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
-          </form>
-          {message && <p className="notice">{message}</p>}
-          <p className="small muted">Set DASHBOARD_PASSWORD as a Cloudflare Worker secret.</p>
-        </section>
-      </main>
-    );
-  }
+  if (!authenticated) return (
+    <main className="shell loginShell">
+      <div className="brand">◈ ContextForge</div>
+      <section className="panel loginPanel">
+        <p className="eyebrow">PRIVATE STUDY LIBRARY</p><h1>Welcome back.</h1>
+        <p className="muted">Sign in to manage your study materials and document index.</p>
+        <form onSubmit={login} className="stack">
+          <label htmlFor="password">Dashboard password</label>
+          <input id="password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required />
+          <button disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
+        </form>
+        {message && <p className="notice">{message}</p>}
+        <p className="small muted">Set DASHBOARD_PASSWORD as a Cloudflare Worker secret.</p>
+      </section>
+    </main>
+  );
 
   return (
     <main className="shell">
@@ -152,43 +189,38 @@ export default function Home() {
         <div><div className="brand">◈ ContextForge</div><p className="muted small">Your source-grounded study library</p></div>
         <button className="secondary" onClick={logout}>Sign out</button>
       </header>
-
       <section className="hero">
-        <p className="eyebrow">KNOWLEDGE WORKSPACE</p>
-        <h1>Your materials.<br/>Ready for retrieval.</h1>
-        <p className="muted">Upload study documents to Cloudflare R2, then index them for semantic and keyword search through MCP.</p>
+        <p className="eyebrow">KNOWLEDGE WORKSPACE</p><h1>Your materials.<br/>Ready for retrieval.</h1>
+        <p className="muted">Extract text locally in your browser, store original files privately in R2, and search indexed passages through MCP.</p>
       </section>
-
       <section className="panel">
         <div className="sectionHead"><div><p className="eyebrow">ADD MATERIAL</p><h2>Upload a document</h2></div><span className="tag">Private storage</span></div>
         <form onSubmit={upload} className="uploadGrid">
           <label className="filePicker">
             <span>{file ? file.name : "Choose a PDF, PPTX, DOCX, spreadsheet or text file"}</span>
-            <input type="file" accept=".pdf,.pptx,.docx,.xlsx,.xls,.csv,.txt,.md,.html,.htm,.jpg,.jpeg,.png" onChange={(e) => setFile(e.target.files?.[0] || null)} />
+            <input type="file" accept=".pdf,.pptx,.docx,.xlsx,.xls,.csv,.txt,.md,.html,.htm" onChange={(event) => setFile(event.target.files?.[0] || null)} />
           </label>
-          <input aria-label="Collection" value={collection} onChange={(e) => setCollection(e.target.value)} placeholder="Collection" />
-          <button disabled={busy || !file}>{busy ? "Uploading…" : "Upload material"}</button>
+          <input aria-label="Collection" value={collection} onChange={(event) => setCollection(event.target.value)} placeholder="Collection" />
+          <button disabled={busy || !file}>{busy ? "Working…" : "Upload and index"}</button>
         </form>
-        <p className="small muted">Maximum upload size: 25 MB. Files are stored privately in Cloudflare R2 and indexed in the background. Scanned PDFs and images need OCR before their contents can be indexed.</p>
+        <p className="small muted">Maximum file size: 25 MB; extracted text limit: 2 MB. Extraction runs locally in your browser, so document parsing does not consume Worker CPU. Scanned PDFs require OCR and are not indexed by this version.</p>
       </section>
-
       {message && <div className="notice">{message}</div>}
-
       <section className="librarySection">
-        <div className="sectionHead"><div><p className="eyebrow">LIBRARY</p><h2>Study documents <span className="count">{documents.length}</span></h2></div><button className="secondary" onClick={() => loadDocuments().catch((e) => setMessage(e.message))}>Refresh</button></div>
-        <input className="searchInput" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter by title, collection or status…" />
+        <div className="sectionHead"><div><p className="eyebrow">LIBRARY</p><h2>Study documents <span className="count">{documents.length}</span></h2></div><button className="secondary" onClick={() => loadDocuments().catch((error) => setMessage(error.message))}>Refresh</button></div>
+        <input className="searchInput" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter by title, collection or status…" />
         <div className="documentList">
           {filtered.length === 0 && <div className="empty">No documents found. Upload your first study material above.</div>}
           {filtered.map((doc) => (
             <article className="documentRow" key={doc.id}>
               <div className="fileIcon">▤</div>
               <div className="documentInfo"><strong>{doc.title}</strong><span className="muted small">{doc.file_name} · {formatBytes(doc.file_size_bytes)} · {doc.collection}</span>{doc.error_message && <span className="errorText">{doc.error_message}</span>}</div>
-              <div className="documentActions">{doc.status !== "indexed" && <button className="miniButton" disabled={processingId === doc.id || doc.status === "processing"} onClick={() => processDocument(doc.id)}>{processingId === doc.id ? "Indexing…" : "Index now"}</button>}<span className={"status " + doc.status}>{doc.status}</span></div>
+              <div className="documentActions">{doc.status !== "indexed" && doc.status !== "processing" && <button className="miniButton" disabled={processingId === doc.id || busy} onClick={() => processDocument(doc.id)}>{processingId === doc.id ? "Indexing…" : "Index now"}</button>}<span className={"status " + doc.status}>{doc.status}</span></div>
             </article>
           ))}
         </div>
       </section>
-      <footer className="footer">ContextForge MCP · Source files stay in your private R2 bucket.</footer>
+      <footer className="footer">ContextForge MCP · Original files stay in your private R2 bucket. Search uses D1 full-text indexing.</footer>
     </main>
   );
 }
