@@ -52,7 +52,7 @@ Original files remain private in R2. Extracted chunks and embeddings are indexed
 3. Configure Worker secrets: `ADMIN_API_KEY`, `DASHBOARD_PASSWORD`, and `SESSION_SECRET`.
 4. Run `pnpm install`.
 5. Run `pnpm db:remote` to apply D1 migrations.
-6. Run `pnpm deploy` to build the dashboard and deploy the Worker.
+6. Run `pnpm run deploy` to build the dashboard and deploy the Worker.
 7. Open the Worker URL for the dashboard and configure MCP clients with `/mcp` and the Bearer admin key.
 
 ## Security
