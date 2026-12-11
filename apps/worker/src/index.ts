@@ -7,6 +7,10 @@ interface Env {
   SUPABASE_URL: string;
   SUPABASE_SERVICE_ROLE_KEY: string;
   ADMIN_API_KEY: string;
+  OPENAI_API_KEY?: string;
+  EMBEDDING_MODEL?: string;
+  INGESTION_URL?: string;
+  INGESTION_SECRET?: string;
   APP_NAME?: string;
   MAX_UPLOAD_MB?: string;
 }
@@ -42,6 +46,46 @@ async function supabase(env: Env, path: string, init: RequestInit = {}) {
   return response.status === 204 ? null : response.json();
 }
 
+
+async function embedQuery(env: Env, text: string): Promise<number[] | null> {
+  if (!env.OPENAI_API_KEY) return null;
+  const response = await fetch("https://api.openai.com/v1/embeddings", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + env.OPENAI_API_KEY,
+      "content-type": "application/json"
+    },
+    body: JSON.stringify({
+      model: env.EMBEDDING_MODEL || "text-embedding-3-small",
+      input: text,
+      encoding_format: "float"
+    })
+  });
+  if (!response.ok) throw new Error("Embedding request failed (" + response.status + ").");
+  const result = await response.json() as { data: Array<{ embedding: number[] }> };
+  const embedding = result.data?.[0]?.embedding;
+  if (!embedding || embedding.length !== 1536) throw new Error("Unexpected embedding dimensions.");
+  return embedding;
+}
+
+async function searchChunks(env: Env, query: string, limit: number) {
+  const embedding = await embedQuery(env, query);
+  if (embedding) {
+    return await supabase(env, "rpc/search_knowledge_hybrid", {
+      method: "POST",
+      body: JSON.stringify({
+        search_query: query,
+        query_embedding: embedding,
+        result_limit: limit
+      })
+    });
+  }
+  return await supabase(env, "rpc/search_knowledge_chunks", {
+    method: "POST",
+    body: JSON.stringify({ search_query: query, result_limit: limit })
+  });
+}
+
 function createMcpServer(env: Env) {
   const server = new McpServer({ name: env.APP_NAME || "ContextForge MCP", version: "0.1.0" });
 
@@ -53,10 +97,7 @@ function createMcpServer(env: Env) {
       limit: z.number().int().min(1).max(20).optional()
     },
     async ({ query, limit }) => {
-      const rows = await supabase(env, "rpc/search_knowledge_chunks", {
-        method: "POST",
-        body: JSON.stringify({ search_query: query, result_limit: limit ?? 8 })
-      }) as Array<Record<string, unknown>>;
+      const rows = await searchChunks(env, query, limit ?? 8) as Array<Record<string, unknown>>;
       return { content: [{ type: "text", text: JSON.stringify({ query, results: rows }, null, 2) }] };
     }
   );
@@ -98,10 +139,7 @@ function createMcpServer(env: Env) {
       limit: z.number().int().min(1).max(15).optional()
     },
     async ({ topic, limit }) => {
-      const rows = await supabase(env, "rpc/search_knowledge_chunks", {
-        method: "POST",
-        body: JSON.stringify({ search_query: topic, result_limit: limit ?? 10 })
-      }) as Array<Record<string, unknown>>;
+      const rows = await searchChunks(env, topic, limit ?? 10) as Array<Record<string, unknown>>;
       const sources = rows.map((row, i) => ({
         source_number: i + 1,
         document: row.document_title,
@@ -129,6 +167,31 @@ function createMcpServer(env: Env) {
     async () => {
       const rows = await supabase(env, "collections?select=id,name,description,created_at&order=name.asc");
       return { content: [{ type: "text", text: JSON.stringify(rows, null, 2) }] };
+    }
+  );
+
+
+  server.tool(
+    "process_document",
+    "Start document extraction, chunking, and embedding for a previously uploaded document. Requires the Vercel ingestion service to be configured.",
+    { document_id: z.string().uuid() },
+    async ({ document_id }) => {
+      if (!env.INGESTION_URL || !env.INGESTION_SECRET) {
+        return { isError: true, content: [{ type: "text", text: "Document ingestion is not configured. Set INGESTION_URL and INGESTION_SECRET on the Worker." }] };
+      }
+      const response = await fetch(env.INGESTION_URL, {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + env.INGESTION_SECRET,
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({ document_id })
+      });
+      const result = await response.text();
+      return {
+        isError: !response.ok,
+        content: [{ type: "text", text: result }]
+      };
     }
   );
 
