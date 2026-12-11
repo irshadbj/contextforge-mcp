@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "packageManager": "pnpm@10.6.5",
-  "engines": { "node": ">=20.0.0" },
+  "engines": { "node": ">=20.16.0" },
   "scripts": {
     "dev:worker": "pnpm --dir apps/worker dev",
     "deploy:worker": "pnpm --dir apps/worker deploy",
