@@ -13,6 +13,7 @@
     "deploy": "pnpm build:dashboard && pnpm --dir apps/worker deploy",
     "typecheck": "pnpm -r typecheck",
     "db:local": "pnpm --dir apps/worker db:local",
-    "db:remote": "pnpm --dir apps/worker db:remote"
+    "db:remote": "pnpm --dir apps/worker db:remote",
+    "dev:worker": "pnpm --dir apps/worker dev"
   }
 }
