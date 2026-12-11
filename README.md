@@ -19,7 +19,7 @@ ContextForge is designed to run on the Cloudflare Free plan within the applicabl
 
 Document parsing happens in the user's browser. The Worker receives extracted text and writes searchable chunks to D1. ContextForge does not require Vectorize, Workers AI, Queues, or a paid CPU allowance.
 
-Cloudflare Free plan quotas and policies can change. Check current Workers and D1 limits before deploying or indexing a large library. This design does not require R2 or a payment method to create object storage.
+Cloudflare Free plan quotas and policies can change. Check current Workers and D1 limits before deploying or indexing a large library. This design does not use object storage and does not require an R2 subscription.
 
 ## Supported materials
 
