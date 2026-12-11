@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import pdfWorker from "pdfjs-dist/legacy/build/pdf.worker.mjs?url";
