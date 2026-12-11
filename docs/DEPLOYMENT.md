@@ -87,7 +87,11 @@ Protected upload endpoint: `https://YOUR-WORKER.workers.dev/api/upload` (multipa
 
 The upload endpoint accepts PDF, PPT/PPTX, DOC/DOCX, TXT, MD, HTML, CSV, XLS/XLSX, JPG/JPEG, and PNG files up to 25 MB by default. It stores the original file in R2 and inserts a document record. Use the MCP `process_document` tool with the returned document UUID to start extraction and indexing.
 
-## 5. MCP tools
+## 5. MCP tools and protocol
+
+The Worker uses the current `@modelcontextprotocol/server` v2 SDK and Zod 4. Its `createMcpHandler` entry supports the modern 2026 MCP protocol and stateless 2025-era clients. The server checks the configured Bearer admin key before handing requests to the MCP handler.
+
+
 
 Configure your MCP client with the Worker URL and the Worker `ADMIN_API_KEY` as a Bearer token.
 
