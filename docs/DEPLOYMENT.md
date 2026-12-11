@@ -11,7 +11,7 @@ ContextForge uses a split architecture:
 
 1. Create a Supabase project.
 2. Open **SQL Editor** and run `database/schema.sql`.
-3. If you already ran an earlier version of the schema, run `database/migrations/002_hybrid_search.sql`.
+3. If you already ran an earlier version of the schema, run `database/migrations/002_hybrid_search.sql` and then `database/migrations/003_atomic_chunk_replacement.sql`. If you are setting up from scratch, the current `database/schema.sql` already includes both migrations.
 4. Copy the project URL and service-role key. Keep the service-role key private.
 
 The schema enables pgvector, PostgreSQL full-text search, and a hybrid retrieval function. Embedding dimensions are 1536, matching the default `text-embedding-3-small` model.
@@ -62,7 +62,7 @@ The parser currently handles:
 
 Legacy binary DOC/PPT and image-only files require conversion or OCR and are explicitly marked as failed with an explanatory error. OCR is not yet connected. PDF pages with no selectable text are reported as requiring OCR rather than indexed as empty.
 
-The ingestion process retrieves the original file from R2, extracts text, chunks it with overlap, creates 1536-dimensional embeddings, stores chunks in Supabase, and marks the document as `indexed`. The endpoint is synchronous and configured for a 60-second Vercel function duration; very large books may need a background job/queue worker in a later stage.
+The ingestion process retrieves the original file from R2, extracts text, chunks it with overlap, creates 1536-dimensional embeddings, stages the new chunks in Supabase, then atomically replaces the live index in one database transaction. A failed embedding batch leaves the previous indexed chunks intact. The endpoint is synchronous and configured for a 60-second Vercel function duration; very large books may need a background job/queue worker in a later stage.
 
 ## 4. Cloudflare Worker
 
