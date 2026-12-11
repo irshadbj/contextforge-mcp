@@ -1,5 +1,3 @@
-"use client";
-
 import { FormEvent, useCallback, useEffect, useState } from "react";
 
 type DocumentRow = {
@@ -7,7 +5,7 @@ type DocumentRow = {
   title: string;
   file_name: string;
   file_size_bytes: number;
-  status: "uploaded" | "processing" | "indexed" | "failed";
+  status: "uploaded" | "queued" | "processing" | "indexed" | "failed";
   collection: string;
   error_message?: string | null;
   created_at: string;
@@ -74,7 +72,7 @@ export default function Home() {
   async function upload(event: FormEvent) {
     event.preventDefault();
     if (!file) return;
-    if (file.size > 4 * 1024 * 1024) { setMessage("Dashboard uploads are limited to approximately 4 MB by Vercel. Use the direct Worker upload endpoint for larger files."); return; }
+    if (file.size > 25 * 1024 * 1024) { setMessage("Maximum upload size is 25 MB."); return; }
     setBusy(true);
     setMessage("");
     try {
@@ -84,7 +82,7 @@ export default function Home() {
       const response = await fetch("/api/upload", { method: "POST", body: form });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Upload failed.");
-      setMessage("Uploaded " + file.name + ". Document ID: " + (data.document?.id || "created") + ". Run process_document in your MCP client to index it.");
+      setMessage("Uploaded " + file.name + ". Select Index now to start background indexing.");
       setFile(null);
       await loadDocuments();
     } catch (error) {
@@ -106,7 +104,7 @@ export default function Home() {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Indexing failed.");
-      setMessage("Document indexed successfully. Extracted " + data.extracted_characters + " characters into " + data.chunks + " chunks.");
+      setMessage(data.status === "queued" ? "Document added to the indexing queue. Refresh shortly to check its status." : "Indexing started.");
       await loadDocuments();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Indexing failed.");
@@ -142,7 +140,7 @@ export default function Home() {
             <button disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
           </form>
           {message && <p className="notice">{message}</p>}
-          <p className="small muted">Set DASHBOARD_PASSWORD in the Vercel project environment variables.</p>
+          <p className="small muted">Set DASHBOARD_PASSWORD as a Cloudflare Worker secret.</p>
         </section>
       </main>
     );
@@ -158,7 +156,7 @@ export default function Home() {
       <section className="hero">
         <p className="eyebrow">KNOWLEDGE WORKSPACE</p>
         <h1>Your materials.<br/>Ready for retrieval.</h1>
-        <p className="muted">Upload study documents to private storage, then index them for semantic and keyword search through MCP.</p>
+        <p className="muted">Upload study documents to Cloudflare R2, then index them for semantic and keyword search through MCP.</p>
       </section>
 
       <section className="panel">
@@ -171,7 +169,7 @@ export default function Home() {
           <input aria-label="Collection" value={collection} onChange={(e) => setCollection(e.target.value)} placeholder="Collection" />
           <button disabled={busy || !file}>{busy ? "Uploading…" : "Upload material"}</button>
         </form>
-        <p className="small muted">Dashboard upload limit: approximately 4 MB. Larger files can be uploaded directly to the Worker API. Scanned PDFs and images need OCR before their contents can be indexed.</p>
+        <p className="small muted">Maximum upload size: 25 MB. Files are stored privately in Cloudflare R2 and indexed in the background. Scanned PDFs and images need OCR before their contents can be indexed.</p>
       </section>
 
       {message && <div className="notice">{message}</div>}

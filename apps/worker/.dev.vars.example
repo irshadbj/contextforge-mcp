@@ -1,7 +1,4 @@
-SUPABASE_URL=https://YOUR_PROJECT.supabase.co
-SUPABASE_SERVICE_ROLE_KEY=replace-me
+# Local-only secrets. Copy to .dev.vars and replace every value.
 ADMIN_API_KEY=replace-with-a-long-random-secret
-OPENAI_API_KEY=replace-with-your-openai-api-key
-EMBEDDING_MODEL=text-embedding-3-small
-INGESTION_URL=https://YOUR-VERCEL-DOMAIN/api/ingest
-INGESTION_SECRET=use-the-same-long-random-secret-as-vercel
+DASHBOARD_PASSWORD=use-a-strong-unique-password
+SESSION_SECRET=use-a-different-long-random-secret

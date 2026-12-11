@@ -1,154 +1,203 @@
-# Deployment guide
+# Deploy ContextForge on Cloudflare
 
-ContextForge uses a split architecture:
+This guide walks you through setting up your own ContextForge instance. You do not need to be an experienced developer, but you will need a Cloudflare account, a computer with Node.js 20.19 or newer, and pnpm.
 
-- **Cloudflare Worker** — authenticated Streamable HTTP MCP endpoint and R2 upload endpoint.
-- **Cloudflare R2** — private source-file storage.
-- **Supabase PostgreSQL + pgvector** — document metadata, extracted chunks, full-text indexes, and embeddings.
-- **Vercel / Next.js Node runtime** — document parsing and embedding pipeline.
+ContextForge runs on Cloudflare Workers, D1, R2, Vectorize, Workers AI, and Queues. Your dashboard, API, and MCP endpoint are served by one Worker.
 
-## 1. Supabase database
+## Before you start
 
-1. Create a Supabase project.
-2. Open **SQL Editor** and run `database/schema.sql`.
-3. If you already ran an earlier version of the schema, run `database/migrations/002_hybrid_search.sql` and then `database/migrations/003_atomic_chunk_replacement.sql`. If you are setting up from scratch, the current `database/schema.sql` already includes both migrations.
-4. Copy the project URL and service-role key. Keep the service-role key private.
+1. Create or sign in to your Cloudflare account.
+2. Install Node.js 20.19 or newer.
+3. Enable pnpm with `corepack enable`.
+4. Download or clone this repository to your computer.
 
-The schema enables pgvector, PostgreSQL full-text search, and a hybrid retrieval function. Embedding dimensions are 1536, matching the default `text-embedding-3-small` model.
+All resource names below are used by the project configuration. Keep them exactly as written unless you also update `apps/worker/wrangler.toml`.
 
-## 2. Cloudflare R2
+## 1. Create the Cloudflare resources
 
-1. Create a private R2 bucket named `contextforge-materials`.
-2. Do not enable public bucket access.
-3. Create an R2 API token with Object Read & Write permissions scoped to this bucket.
-4. Record the Account ID, Access Key ID, and Secret Access Key.
-5. The Worker accesses the bucket through its `MATERIALS` binding; the Vercel ingestion service accesses it using the S3-compatible endpoint.
+Open the [Cloudflare dashboard](https://dash.cloudflare.com/) and create the following resources.
 
-## 3. Deploy the Vercel dashboard and ingestion service
+### D1 database
 
-1. Import `irshadbj/contextforge-mcp` into Vercel.
-2. Set the Root Directory to `apps/dashboard`.
-3. Use the Next.js framework preset and Node.js runtime.
-4. Add these server-side environment variables:
+1. Open **Workers & Pages → D1 SQL Database**.
+2. Create a database named `contextforge-db`.
+3. Copy its database ID.
+4. Open `apps/worker/wrangler.toml` in the repository.
+5. Replace `REPLACE_WITH_D1_DATABASE_ID` with the database ID you copied.
 
-| Variable | Value |
+The database stores collections, document details, extracted text, indexing jobs, and full-text search data.
+
+### R2 bucket
+
+1. Open **R2 Object Storage**.
+2. Create a bucket named `contextforge-materials`.
+3. Keep the bucket private. Do not enable public access.
+
+R2 stores the original files you upload. The Worker accesses it through its configured binding, so you do not need to create S3 access keys.
+
+### Vectorize index
+
+1. Open **Workers AI → Vectorize** (or **Storage & databases → Vectorize**, depending on your dashboard layout).
+2. Create an index named `contextforge-vectors`.
+3. Set the dimensions to **768**.
+4. Set the distance metric to **Cosine**.
+
+These settings must match the embedding model used by ContextForge.
+
+### Queues
+
+Open **Workers & Pages → Queues** and create these two queues:
+
+- `contextforge-ingestion`
+- `contextforge-ingestion-dlq`
+
+The first queue handles document indexing. The second receives messages that fail repeatedly.
+
+### Workers AI
+
+Make sure Workers AI is available for your Cloudflare account. ContextForge uses the model `@cf/baai/bge-base-en-v1.5` to create 768-dimensional embeddings.
+
+## 2. Set the secret values
+
+ContextForge needs three secrets:
+
+| Name | What it is used for |
 |---|---|
-| `SUPABASE_URL` | Your Supabase project URL |
-| `SUPABASE_SERVICE_ROLE_KEY` | Supabase service-role key |
-| `R2_ACCOUNT_ID` | Cloudflare account ID |
-| `R2_ACCESS_KEY_ID` | R2 API access key |
-| `R2_SECRET_ACCESS_KEY` | R2 API secret |
-| `R2_BUCKET_NAME` | `contextforge-materials` |
-| `OPENAI_API_KEY` | API key used for embeddings |
-| `EMBEDDING_MODEL` | `text-embedding-3-small` |
-| `INGESTION_SECRET` | Long random shared secret |
-| `DASHBOARD_PASSWORD` | Strong private dashboard password |
-| `WORKER_API_URL` | Worker origin, e.g. `https://contextforge-mcp.example.workers.dev` |
-| `WORKER_ADMIN_API_KEY` | Same value as Worker `ADMIN_API_KEY` |
-| `APP_BASE_URL` | Optional Vercel origin used by the dashboard's Index Now action; if omitted, Vercel's `VERCEL_URL` is used |
+| `ADMIN_API_KEY` | Authenticates MCP clients that connect to your knowledge library. |
+| `DASHBOARD_PASSWORD` | Password used to sign in to the web dashboard. |
+| `SESSION_SECRET` | Signs the dashboard's login session. Use a separate value from the other two. |
 
-Do not prefix any of these secrets with `NEXT_PUBLIC_`.
+Generate three different, long, random values. Do not reuse your Cloudflare password or another account password.
 
-The dashboard now includes a password-protected sign-in, a document library, collection field, file upload UI, and an Index Now action for triggering extraction and embeddings. Its server-side API routes proxy uploads to the Worker; the Worker admin key is never sent to the browser. Set `DASHBOARD_PASSWORD`, `WORKER_API_URL`, and `WORKER_ADMIN_API_KEY` before deploying. Sign in at the Vercel site root. The dashboard lists document status from Supabase and uploads files to the Worker.
+### Option A — Add secrets in the Cloudflare dashboard
 
-The ingestion endpoint is `https://YOUR-VERCEL-DOMAIN/api/ingest`. It accepts a JSON body containing `document_id` and requires `Authorization: Bearer INGESTION_SECRET`.
+1. Open **Workers & Pages** and select the Worker named `contextforge`. If it has not been deployed yet, you can add the secrets after the first deployment.
+2. Open **Settings → Variables and Secrets**.
+3. Select **Add** and choose the **Secret** type.
+4. Add each of the three names above with its own generated value.
+5. Select **Deploy** to apply the changes.
 
-The parser currently handles:
-- PDF, with page-number provenance.
-- PPTX, with slide-number provenance.
-- DOCX, with document-body provenance.
-- XLSX, XLS, and CSV, with worksheet provenance.
-- TXT, Markdown, and HTML.
+Make sure you choose **Secret**, not a plain-text variable.
 
-Legacy binary DOC/PPT and image-only files require conversion or OCR and are explicitly marked as failed with an explanatory error. OCR is not yet connected. PDF pages with no selectable text are reported as requiring OCR rather than indexed as empty.
+### Option B — Paste an environment file and upload all three secrets together
 
-The ingestion process retrieves the original file from R2, extracts text, chunks it with overlap, creates 1536-dimensional embeddings, stages the new chunks in Supabase, then atomically replaces the live index in one database transaction. A failed embedding batch leaves the previous indexed chunks intact. The endpoint is synchronous and configured for a 60-second Vercel function duration; very large books may need a background job/queue worker in a later stage.
+Create a file named `.dev.vars` inside `apps/worker`. Paste this template into it, then replace every placeholder with a different, strong random value:
 
-## 4. Cloudflare Worker
+```dotenv
+ADMIN_API_KEY="REPLACE_WITH_A_LONG_RANDOM_API_KEY"
+DASHBOARD_PASSWORD="REPLACE_WITH_A_STRONG_DASHBOARD_PASSWORD"
+SESSION_SECRET="REPLACE_WITH_A_DIFFERENT_LONG_RANDOM_SECRET"
+```
 
-Create a private R2 bucket named `contextforge-materials` and deploy the Worker:
+From the repository root, run:
+
+```bash
+pnpm --dir apps/worker exec wrangler secret bulk .dev.vars
+```
+
+This uploads the values as encrypted Worker secrets. If you use this method for production, keep the file in a safe place and delete it from your computer when you no longer need it. Never commit it to Git.
+
+For local development, the same `.dev.vars` file is read automatically by Wrangler. The repository includes `apps/worker/.dev.vars.example` as a reference template.
+
+## 3. Install the project and create the database tables
+
+Open a terminal in the repository's root folder and run:
 
 ```bash
 corepack enable
 pnpm install
-cd apps/worker
-pnpm exec wrangler secret put SUPABASE_URL
-pnpm exec wrangler secret put SUPABASE_SERVICE_ROLE_KEY
-pnpm exec wrangler secret put ADMIN_API_KEY
-pnpm exec wrangler secret put OPENAI_API_KEY
-pnpm exec wrangler secret put INGESTION_SECRET
-pnpm exec wrangler secret put INGESTION_URL
-pnpm deploy
+pnpm db:remote
 ```
 
-When prompted for `INGESTION_URL`, enter the full Vercel URL ending in `/api/ingest`. Use the exact same `INGESTION_SECRET` value configured in Vercel. Use a long random value for `ADMIN_API_KEY`.
+The database command applies the project's D1 migrations. It creates the tables and full-text search index ContextForge needs. It also creates the initial `Unsorted` collection.
 
-The Worker is configured with an R2 binding named `MATERIALS` in `apps/worker/wrangler.toml`.
+If the command reports that the D1 database cannot be found, check that the database ID in `apps/worker/wrangler.toml` is correct and that you are signed in to the intended Cloudflare account.
 
-Health check: `https://YOUR-WORKER.workers.dev/health`
+## 4. Deploy ContextForge
 
-MCP endpoint: `https://YOUR-WORKER.workers.dev/mcp`
-
-Protected upload endpoint: `https://YOUR-WORKER.workers.dev/api/upload` (multipart form field `file`, optional `collection`, Authorization: Bearer ADMIN_API_KEY).
-
-The upload endpoint accepts PDF, PPT/PPTX, DOC/DOCX, TXT, MD, HTML, CSV, XLS/XLSX, JPG/JPEG, and PNG files up to 25 MB by default. It checks basic file signatures and sets MIME metadata from the extension; this is a sanity check, not a malware scanner. It stores the original file in R2 and inserts a document record. Use the MCP `process_document` tool with the returned document UUID to start extraction and indexing.
-
-## 5. MCP tools and protocol
-
-The Worker uses the current `@modelcontextprotocol/server` v2 SDK and Zod 4. Its `createMcpHandler` entry supports the modern 2026 MCP protocol and stateless 2025-era clients. The server checks the configured Bearer admin key before handing requests to the MCP handler.
-
-
-
-Configure your MCP client with the Worker URL and the Worker `ADMIN_API_KEY` as a Bearer token.
-
-Initial tools:
-- `search_knowledge` — hybrid semantic + keyword search when the embedding key is configured; otherwise full-text search.
-- `list_knowledge_documents` — list uploaded and indexed study documents.
-- `get_document` — retrieve document metadata.
-- `get_study_context` — retrieve a source-grounded context pack with page/slide references.
-- `list_collections` — list knowledge collections.
-- `process_document` — trigger extraction and embedding for an uploaded document through the protected Vercel ingestion endpoint.
-
-
-## 6. Upload a study file
-
-After the Worker is deployed, upload from Windows PowerShell using `curl.exe` (replace the URL, key, and local file path):
-
-```powershell
-curl.exe -X POST "https://YOUR-WORKER.workers.dev/api/upload" `
-  -H "Authorization: Bearer YOUR_ADMIN_API_KEY" `
-  -F "file=@C:\Study\lecture.pdf" `
-  -F "collection=Anesthesia"
-```
-
-The JSON response contains `document.id`. Copy that UUID and call the MCP tool:
-
-```json
-{
-  "document_id": "UUID-FROM-THE-UPLOAD-RESPONSE"
-}
-```
-
-Use that JSON as the arguments to `process_document`. After it returns `status: indexed`, call `search_knowledge` or `get_study_context` to retrieve the indexed content.
-
-## 7. Test the ingestion endpoint
-
-After deploying Vercel and configuring its environment variables, test with a document UUID that already exists in the `documents` table:
+From the repository root, run:
 
 ```bash
-curl -X POST "https://YOUR-VERCEL-DOMAIN/api/ingest" \
-  -H "Authorization: Bearer YOUR_INGESTION_SECRET" \
-  -H "Content-Type: application/json" \
-  -d '{"document_id":"YOUR-DOCUMENT-UUID"}'
+pnpm run deploy
 ```
 
-A successful response includes the document ID, indexed status, number of sections, number of chunks, and extracted character count.
+This command builds the web dashboard and deploys the Worker with its dashboard assets, API, and MCP endpoint.
 
-## 8. Security and operational notes
+When deployment finishes, Cloudflare displays your Worker URL. It will look similar to:
 
-- Keep the R2 bucket private.
-- Keep the Supabase service-role key, R2 credentials, OpenAI key, Worker admin key, and ingestion secret in server-side secret stores only.
-- Do not commit `.env`, `.dev.vars`, API tokens, or study files.
-- The initial model is a single-admin deployment. Add per-user authentication, ownership columns, and owner-scoped RLS before allowing multiple users.
-- Apply upload quotas, rate limits, file scanning, retention rules, and audit logs before production use.
-- OCR and asynchronous queue processing are follow-up features. Do not treat image-only scans as successfully indexed.
+`https://contextforge.YOUR-SUBDOMAIN.workers.dev`
+
+## 5. Open the dashboard and upload study materials
+
+Open your Worker URL in a browser. Sign in with the value you set for `DASHBOARD_PASSWORD`.
+
+Upload a supported file, choose a collection, and select **Index now**. The original file is stored privately in R2. ContextForge then sends an indexing job to the queue, extracts the text, creates embeddings, and updates the search index.
+
+Indexing happens in the background. Refresh the document list to check its status:
+
+- `uploaded` — the file has been saved but not indexed yet.
+- `queued` — indexing is waiting to start.
+- `processing` — the file is being extracted and indexed.
+- `indexed` — the file is ready to search.
+- `failed` — indexing did not complete; check the displayed error.
+
+### Supported file types
+
+| File type | What ContextForge extracts |
+|---|---|
+| PDF | Text with page references |
+| PPTX | Text with slide references |
+| DOCX | Document text |
+| XLSX, XLS, CSV | Worksheet and table text |
+| TXT, Markdown | Plain text |
+| HTML | Main page text |
+
+Older `.doc` and `.ppt` files must be converted to DOCX or PPTX first. Scanned PDFs and image files need OCR; OCR is not included in the current version.
+
+## 6. Connect an MCP client
+
+Use this MCP endpoint:
+
+```text
+https://YOUR-WORKER.workers.dev/mcp
+```
+
+Configure your MCP client with:
+
+- **Transport:** Streamable HTTP
+- **Server URL:** `https://YOUR-WORKER.workers.dev/mcp`
+- **HTTP header:** `Authorization: Bearer YOUR_ADMIN_API_KEY`
+
+Replace the example URL and key with the values from your deployment.
+
+ContextForge provides these MCP tools:
+
+- `search_knowledge` — search indexed materials using semantic and keyword retrieval.
+- `get_study_context` — retrieve relevant passages with page or slide citations.
+- `list_knowledge_documents` — list uploaded materials and their indexing status.
+- `get_document` — inspect a document's details.
+- `list_collections` — list study-material collections.
+- `process_document` — request indexing for an uploaded document.
+
+## 7. Check that the service is working
+
+Open these addresses, replacing the example hostname with your Worker URL:
+
+| Address | Expected result |
+|---|---|
+| `https://YOUR-WORKER.workers.dev/` | ContextForge dashboard |
+| `https://YOUR-WORKER.workers.dev/health` | JSON response showing `status: "ok"` |
+| `https://YOUR-WORKER.workers.dev/mcp` | MCP endpoint; requests without the Bearer key are rejected |
+
+For a final test, upload a small PDF or presentation, wait until its status becomes `indexed`, then ask your MCP client a question that can be answered from that file. Check that the answer includes the correct page or slide reference.
+
+## 8. Important security and operating notes
+
+- Keep your R2 bucket private.
+- Never publish `ADMIN_API_KEY`, `DASHBOARD_PASSWORD`, or `SESSION_SECRET`.
+- Do not commit `.dev.vars`, `.env`, or any file containing real credentials.
+- The current dashboard is designed for one administrator. Each person or organization should deploy and manage its own private instance. It is not a shared multi-user service; do not give several people the same administrator credentials.
+- Set appropriate upload limits, backups, monitoring, and rate limits before relying on the service for important material.
+- D1 stores metadata and extracted text, R2 stores original files, and Vectorize stores embeddings. Back up D1 and R2 separately. You can rebuild the vector index from the original study files.
+- Vectorize and the configured queue CPU allowance may require a paid Cloudflare plan. Review Cloudflare's current plan limits and usage charges before deploying a production workload.
+- The current embedding model is English-focused. Test retrieval quality before indexing large collections of Urdu or other non-English material.
