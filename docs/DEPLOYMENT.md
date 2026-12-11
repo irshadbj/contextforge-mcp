@@ -111,7 +111,7 @@ After the Worker is deployed, upload from Windows PowerShell using `curl.exe` (r
 ```powershell
 curl.exe -X POST "https://YOUR-WORKER.workers.dev/api/upload" `
   -H "Authorization: Bearer YOUR_ADMIN_API_KEY" `
-  -F "file=@C:\\Study\\lecture.pdf" `
+  -F "file=@C:\Study\lecture.pdf" `
   -F "collection=Anesthesia"
 ```
 
