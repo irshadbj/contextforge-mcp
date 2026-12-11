@@ -126,7 +126,7 @@ export default function Home() {
     try {
       const sections = await extractSections(file);
       const total = sections.reduce((sum, section) => sum + section.text.length, 0);
-      if (!sections.length || total > 2_000_000) throw new Error("No selectable text was found, or extracted text exceeds the 2 MB indexing limit. Scanned PDFs require OCR.");
+      if (!sections.length || total > 500_000) throw new Error("No selectable text was found, or extracted text exceeds the 500,000-character indexing limit. Scanned PDFs require OCR.");
       setMessage("Saving the original file to private storage…");
       const form = new FormData(); form.set("file", file); form.set("collection", collection);
       const response = await fetch("/api/upload", { method: "POST", body: form });
@@ -203,7 +203,7 @@ export default function Home() {
           <input aria-label="Collection" value={collection} onChange={(event) => setCollection(event.target.value)} placeholder="Collection" />
           <button disabled={busy || !file}>{busy ? "Working…" : "Upload and index"}</button>
         </form>
-        <p className="small muted">Maximum file size: 25 MB; extracted text limit: 2 MB. Extraction runs locally in your browser, so document parsing does not consume Worker CPU. Scanned PDFs require OCR and are not indexed by this version.</p>
+        <p className="small muted">Maximum file size: 25 MB; extracted text limit: 500,000 characters. Extraction runs locally in your browser, so document parsing does not consume Worker CPU. Scanned PDFs require OCR and are not indexed by this version.</p>
       </section>
       {message && <div className="notice">{message}</div>}
       <section className="librarySection">
