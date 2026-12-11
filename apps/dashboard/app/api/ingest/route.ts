@@ -28,8 +28,6 @@ type ChunkRow = {
   embedding: number[];
 };
 
-const encoder = new TextEncoder();
-
 function json(data: unknown, status = 200) {
   return NextResponse.json(data, { status });
 }
@@ -93,7 +91,7 @@ async function extractDocx(buffer: Buffer): Promise<SourceSection[]> {
   return text ? [{ text, location: "Document body", section: "Document body" }] : [];
 }
 
-function extractSpreadsheet(buffer: Buffer, fileName: string): SourceSection[] {
+function extractSpreadsheet(buffer: Buffer): SourceSection[] {
   const workbook = XLSX.read(buffer, { type: "buffer", cellDates: true });
   const sections: SourceSection[] = [];
   for (const sheetName of workbook.SheetNames) {
@@ -109,7 +107,7 @@ async function extractSections(buffer: Buffer, fileName: string): Promise<Source
   if (ext === "pdf") return extractPdf(buffer);
   if (ext === "pptx") return extractPptx(buffer);
   if (ext === "docx") return extractDocx(buffer);
-  if (ext === "xlsx" || ext === "xls" || ext === "csv") return extractSpreadsheet(buffer, fileName);
+  if (ext === "xlsx" || ext === "xls" || ext === "csv") return extractSpreadsheet(buffer);
   if (ext === "txt" || ext === "md") {
     const text = cleanText(buffer.toString("utf8"));
     return text ? [{ text, location: "Text", section: "Text" }] : [];
