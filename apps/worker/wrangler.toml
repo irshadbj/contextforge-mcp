@@ -7,8 +7,7 @@ workers_dev = true
 [assets]
 directory = "dist"
 binding = "ASSETS"
-not_found_handling = "single-page-application"
-
+not_found_handling = "404-page"
 
 [[d1_databases]]
 binding = "DB"
