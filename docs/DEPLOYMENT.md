@@ -86,7 +86,7 @@ After the first successful deployment:
 | `GOOGLE_CLIENT_ID` | Google OAuth web client ID (optional until Drive is enabled). |
 | `GOOGLE_CLIENT_SECRET` | Google OAuth web client secret. |
 | `GOOGLE_API_KEY` | Google Picker API key restricted to your deployment origin. |
-| `GOOGLE_TOKEN_ENCRYPTION_KEY` | Base64-encoded 32-byte key used to encrypt Google tokens in D1. |
+| `GOOGLE_TOKEN_ENCRYPTION_KEY` | Base64-encoded 32-byte key used to encrypt Google tokens in D1. |\n\nAlso add this non-secret Worker variable under **Settings → Variables and Secrets**:\n\n| Variable name | Value |\n|---|---|\n| `GOOGLE_CLOUD_PROJECT_NUMBER` | Numeric project number from Google Cloud Console → Project info. |
 
 Generate three different, long, random values. Do not reuse your Cloudflare password or another account password. Save the secrets and deploy the updated Worker if Cloudflare requests it.
 
