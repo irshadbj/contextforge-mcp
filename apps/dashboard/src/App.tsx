@@ -2,7 +2,6 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import pdfWorker from "pdfjs-dist/legacy/build/pdf.worker.mjs?url";
-import mammoth from "mammoth/mammoth.browser";
 import JSZip from "jszip";
 import * as XLSX from "xlsx";
 
@@ -54,9 +53,23 @@ function formatBytes(bytes: number) {
 function clean(value: string) {
   return value.replace(/\r/g, "").replace(/[\t ]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
-function decodeXml(value: string) {
-  const node = new DOMParser().parseFromString("<textarea>"+value+"</textarea>", "text/html").querySelector("textarea");
-  return node?.value || value;
+function richLinesFromPdf(content: any): RichLine[] {
+  const groups = new Map<number, RichRun[]>();
+  for (const item of content.items || []) {
+    if (!("str" in item) || !item.str) continue;
+    const y = Math.round(Number(item.transform?.[5] || 0) * 2) / 2;
+    const styles = content.styles || {};
+    const fontName = String(styles[item.fontName]?.fontFamily || item.fontName || "");
+    const fontSize = Math.max(1, Math.round(Math.hypot(Number(item.transform?.[0] || 0), Number(item.transform?.[1] || 0)) * 10) / 10);
+    const lower = fontName.toLowerCase();
+    const run: RichRun = { text: item.str, fontFamily: fontName || undefined, fontSize };
+    if (/(bold|black|heavy|demi|semibold)/.test(lower)) run.bold = true;
+    if (/(italic|oblique)/.test(lower)) run.italic = true;
+    const current = groups.get(y) || [];
+    current.push(run);
+    groups.set(y, current);
+  }
+  return [...groups.entries()].sort((a,b) => b[0] - a[0]).map(([,runs]) => ({ runs }));
 }
 async function compressImage(blob: Blob, alt: string): Promise<ImageAsset | null> {
   const bitmap = await createImageBitmap(blob);
@@ -127,7 +140,8 @@ async function extractSections(file: File): Promise<Section[]> {
       for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
         const page = await pdf.getPage(pageNumber);
         const content = await page.getTextContent();
-        const text = clean(content.items.map((item) => "str" in item ? item.str : "").join(" "));
+        const lines = richLinesFromPdf(content);
+        const text = clean(lines.map((line) => line.runs.map((run) => run.text).join("")).join("\n"));
         const base = page.getViewport({ scale: 1 });
         const viewport = page.getViewport({ scale: Math.min(1, 1000 / base.width) });
         const canvas = document.createElement("canvas");
@@ -140,7 +154,7 @@ async function extractSections(file: File): Promise<Section[]> {
           const rendered = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.55));
           if (rendered) { const image = await compressImage(rendered, "PDF page " + pageNumber); if (image) images = [image]; }
         }
-        if (text || images.length) sections.push({ text: text || "Page image (OCR is not available).", location: "Page " + pageNumber, page: pageNumber, images });
+        if (text || images.length) sections.push({ text: text || "Page image (OCR is not available).", lines, location: "Page " + pageNumber, page: pageNumber, images });
         canvas.width = 0; canvas.height = 0;
       }
     } finally { await pdf.destroy(); }
