@@ -31,7 +31,7 @@ function basicClient(request:Request):{id:string;secret:string}|null{
  try{const decoded=atob(value.slice(6)),i=decoded.indexOf(":");if(i<0)return null;return{id:decodeURIComponent(decoded.slice(0,i)),secret:decodeURIComponent(decoded.slice(i+1))}}catch{return null}
 }
 export async function validateOAuthBearer(request:Request,env:OAuthEnv):Promise<string|false>{
- const token=request.headers.get("authorization")?.match(/^Bearer\\s+(.+)$/i)?.[1];if(!token)return false;
+ const token=request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];if(!token)return false;
  const row=await env.DB.prepare("SELECT resource,expires_at,scope FROM oauth_tokens WHERE token_hash=?").bind(await hash(token)).first<{resource:string;expires_at:number;scope:string}>();
  return row&&row.expires_at>Date.now()&&row.resource===new URL(request.url).origin+"/mcp"?row.scope:false;
 }
