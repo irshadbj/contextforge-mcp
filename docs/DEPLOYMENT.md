@@ -63,9 +63,9 @@ Before using the application, create its database tables.
 
 1. In the Cloudflare dashboard, open **D1 SQL Database** and select `contextforge-db`.
 2. Open the database's **Console**.
-3. Open `apps/worker/migrations/0001_initial.sql` in the GitHub repository.
-4. Copy the complete SQL file contents into the D1 Console and execute the query.
-5. Confirm that the tables were created, including `collections`, `documents`, `knowledge_chunks`, and `knowledge_chunks_fts`.
+3. Open `apps/worker/migrations/0001_initial.sql` in the GitHub repository, copy the complete SQL contents into the D1 Console, and execute it.
+4. Repeat with `apps/worker/migrations/0002_oauth.sql` to create the OAuth client, authorization-code, and token tables.
+5. Confirm that the library tables and `oauth_clients`, `oauth_codes`, and `oauth_tokens` exist.
 
 The migration creates the initial schema and the default `Unsorted` collection. Apply any future migration files in numerical order before relying on features that require them.
 
@@ -111,13 +111,15 @@ Use this endpoint:
 https://YOUR-WORKER.workers.dev/mcp
 ```
 
-Configure your MCP client with:
+**For clients that support OAuth 2.1:** enter the MCP URL and follow the browser authorization flow. ContextForge supports Dynamic Client Registration, Authorization Code with PKCE (S256), and read-only scope `contextforge.read`. The authorization page uses the dashboard password and requires explicit approval. Access tokens are bound to this MCP resource and expire after 30 days.
+
+**For clients that use a manually configured bearer token:**
 
 - **Transport:** Streamable HTTP
 - **Server URL:** `https://YOUR-WORKER.workers.dev/mcp`
 - **HTTP header:** `Authorization: Bearer YOUR_ADMIN_API_KEY`
 
-Replace the example hostname and key with your own deployment's values.
+The original static bearer-token method remains supported. Do not remove or expose the authentication requirement.
 
 Available MCP tools:
 - `search_knowledge` — full-text keyword search.
@@ -133,7 +135,9 @@ Available MCP tools:
 |---|---|
 | `https://YOUR-WORKER.workers.dev/` | ContextForge dashboard |
 | `https://YOUR-WORKER.workers.dev/health` | JSON status response |
-| `https://YOUR-WORKER.workers.dev/mcp` | Unauthorized response without a Bearer token |
+| `https://YOUR-WORKER.workers.dev/mcp` | Unauthorized response without a Bearer token, with an OAuth protected-resource discovery challenge |
+| `https://YOUR-WORKER.workers.dev/.well-known/oauth-authorization-server` | OAuth authorization-server metadata |
+| `https://YOUR-WORKER.workers.dev/.well-known/oauth-protected-resource/mcp` | MCP protected-resource metadata |
 
 Upload a small text-based PDF or presentation. Wait for its status to become `indexed`, then ask your MCP client a question using words found in that document. Confirm that the retrieved passages include the correct page or slide citations.
 
