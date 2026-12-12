@@ -2,7 +2,7 @@ type DriveEnv = {
   DB: D1Database;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
-  GOOGLE_API_KEY?: string;
+  GOOGLE_API_KEY?: string;\n  GOOGLE_CLOUD_PROJECT_NUMBER?: string;
   GOOGLE_TOKEN_ENCRYPTION_KEY?: string;
 };
 type Connection = { access_token_cipher:string; refresh_token_cipher:string; token_expires_at:number; granted_scopes:string; google_email:string|null };
