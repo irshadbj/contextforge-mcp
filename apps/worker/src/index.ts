@@ -264,6 +264,23 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
     const missing=required.filter(name=>!present.includes(name));
     return json({status:missing.length?"degraded":"ok",service:"ContextForge MCP",database_binding:"DB",database_accessible:true,required_tables:required,present_tables:present,missing_tables:missing,migration_file:"apps/worker/migrations/0001_initial.sql",action:missing.length?"Apply pending D1 migrations to the database bound as DB.":"No missing required tables detected.",request_id:requestId},missing.length?503:200);
   }
+  if(path==="/api/collections"&&request.method==="GET") {
+    const rows=await env.DB.prepare("SELECT id,name,description,created_at FROM collections ORDER BY name COLLATE NOCASE").all();
+    return json(rows.results||[]);
+  }
+  if(path==="/api/collections"&&request.method==="POST") {
+    const body=await request.json().catch(()=>null) as {name?:string;description?:string}|null;
+    const name=typeof body?.name==="string"?body.name.trim().replace(/\s+/g," ").slice(0,100):"";
+    if(!name) return errorResponse("A collection name is required.",400,requestId,"COLLECTION_NAME_REQUIRED","Enter a name for the new collection.");
+    const id=crypto.randomUUID();
+    try {
+      await env.DB.prepare("INSERT INTO collections(id,name,description) VALUES(?,?,?)").bind(id,name,typeof body?.description==="string"?body.description.trim().slice(0,500):null).run();
+    } catch(error) {
+      if(error instanceof Error && /unique constraint/i.test(error.message)) return errorResponse("A collection with this name already exists.",409,requestId,"COLLECTION_ALREADY_EXISTS","Choose a different collection name or select the existing collection.");
+      throw error;
+    }
+    return json({id,name,description:typeof body?.description==="string"?body.description.trim().slice(0,500):null},201);
+  }
   if(path==="/api/documents"&&request.method==="GET") {
     const rows=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,error_message,created_at FROM documents ORDER BY created_at DESC LIMIT 100").all();
     return json(rows.results||[]);
