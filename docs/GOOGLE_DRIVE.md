@@ -31,7 +31,7 @@ Other selected files use their original Drive binary format when it is supported
 - **Manual:** an administrator can check selected sources and refresh their extracted content.
 - **Scheduled:** a Worker Cron Trigger checks the Drive Changes API every six hours and marks changed sources as stale. An administrator then selects **Import / refresh** in the dashboard to re-extract and replace the indexed content. Deleted or access-revoked sources are excluded from active search without deleting unrelated local documents.
 - A Drive file's ID is the stable source identity. Modified time/revision and checksum are used to detect changes.
-- Re-importing a Drive source updates its existing ContextForge document rather than creating a second record.
+- When a changed source is re-imported, ContextForge reuses the Drive source record and points it to the newly indexed document. The previous document version is deactivated in search but remains in the dashboard until the administrator deletes it.
 - Disconnecting Google Drive revokes the stored connection where possible and removes encrypted OAuth credentials. It does not delete indexed documents unless the administrator explicitly chooses to remove the imported Drive materials.
 
 ## Required Google Cloud configuration
