@@ -16,6 +16,59 @@ const allowed = new Set(["pdf","pptx","docx","txt","md","html","htm","csv","xls"
 const mime: Record<string,string> = { pdf:"application/pdf", pptx:"application/vnd.openxmlformats-officedocument.presentationml.presentation", docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document", xls:"application/vnd.ms-excel", xlsx:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", csv:"text/csv", txt:"text/plain", md:"text/markdown", html:"text/html", htm:"text/html" };
 const json = (data: unknown, status=200) => Response.json(data, { status });
 const clean = (s:string) => s.replace(/\r/g,"").replace(/[\t ]+\n/g,"\n").replace(/\n{3,}/g,"\n\n").trim();
+
+type ErrorPayload = { code:string; message:string; category:string; retryable:boolean; request_id:string; action:string };
+function describeError(error:unknown,requestId:string):{status:number;payload:ErrorPayload} {
+  const raw=error instanceof Error?error.message:String(error);
+  const lower=raw.toLowerCase();
+  let code="INTERNAL_ERROR",category="internal",status=500,retryable=false;
+  let message="ContextForge could not complete this request.";
+  let action="Retry the operation. If it happens again, share the request ID with the administrator.";
+  if(lower.includes("no such table:")) {
+    const table=raw.match(/no such table:\s*([\w]+)/i)?.[1]||"required";
+    code="DATABASE_SCHEMA_MISSING_TABLE";category="database";status=503;
+    message="The connected D1 database is missing the '"+table+"' table.";
+    action="Apply the repository D1 migrations to the database bound to this Worker (binding name DB), then retry.";
+  } else if(lower.includes("no such column:")) {
+    const column=raw.match(/no such column:\s*([\w.]+)/i)?.[1]||"required";
+    code="DATABASE_SCHEMA_MISSING_COLUMN";category="database";status=503;
+    message="The D1 database schema is missing the '"+column+"' column.";
+    action="Bring the D1 schema up to date by applying the pending migrations.";
+  } else if(lower.includes("no such module")||lower.includes("no such tokenizer")||lower.includes("no such function")) {
+    code="DATABASE_FEATURE_UNAVAILABLE";category="database";status=503;
+    message="A required SQLite/D1 database feature is unavailable.";
+    action="Check the D1 database configuration and migration compatibility.";
+  } else if(lower.includes("database")&&lower.includes("not configured")||lower.includes("cannot read properties of undefined")&&lower.includes("prepare")) {
+    code="DATABASE_BINDING_UNAVAILABLE";category="configuration";status=503;
+    message="The Worker cannot access its D1 database binding.";
+    action="In Worker Settings → Bindings, add the D1 database as the variable DB and select contextforge-db.";
+  } else if(lower.includes("constraint failed")||lower.includes("unique constraint")) {
+    code="DATABASE_CONSTRAINT_ERROR";category="database";status=409;
+    message="The database rejected this change because it conflicts with an existing record or data constraint.";
+    action="Check the document and collection data, then retry. If it persists, share the request ID.";
+  } else if(lower.includes("document not found")) {
+    code="DOCUMENT_NOT_FOUND";category="not_found";status=404;
+    message="The requested document does not exist in the connected library.";
+    action="Refresh the library and select an existing document.";
+  } else if(lower.includes("no saved extracted text")||lower.includes("older format")) {
+    code="DOCUMENT_TEXT_UNAVAILABLE";category="validation";status=422;
+    message=raw;
+    action="Re-upload the original document and run extraction again.";
+  } else if(lower.includes("exceeds the 500,000")||lower.includes("no valid extracted")||lower.includes("no usable text")) {
+    code="INVALID_EXTRACTED_CONTENT";category="validation";status=422;
+    message=raw;
+    action="Check that the file contains selectable text and stays within the indexing limit.";
+  } else if(lower.includes("unauthorized")||lower.includes("authentication required")) {
+    code="AUTHENTICATION_REQUIRED";category="authentication";status=401;
+    message="Your session has expired or is not valid.";
+    action="Sign in again, then repeat the operation.";
+  }
+  return {status,payload:{code,message,category,retryable,request_id:requestId,action}};
+}
+function logFailure(error:unknown,request:Request,requestId:string,code:string) {
+  const err=error instanceof Error?error:new Error(String(error));
+  console.error(JSON.stringify({level:"error",event:"request_failed",service:"contextforge-mcp",request_id:requestId,method:request.method,path:new URL(request.url).pathname,code,error_name:err.name,error_message:err.message,stack:err.stack}));
+}
 function bearer(request:Request, env:Env) { return Boolean(env.ADMIN_API_KEY) && request.headers.get("authorization")?.replace(/^Bearer\s+/i,"") === env.ADMIN_API_KEY; }
 async function sign(value:string, secret:string) {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), {name:"HMAC",hash:"SHA-256"}, false, ["sign"]);
@@ -188,6 +241,13 @@ async function api(request:Request,env:Env,path:string) {
   }
   if(path==="/api/session"&&request.method==="DELETE") return new Response(JSON.stringify({authenticated:false}),{headers:{"content-type":"application/json","set-cookie":sessionCookie("",0)}});
   if(!await session(request,env)) return json({error:"Authentication required."},401);
+  if(path==="/api/diagnostics"&&request.method==="GET") {
+    const required=["collections","documents","knowledge_chunks","knowledge_chunks_fts","ingestion_jobs"];
+    const rows=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','view') ORDER BY name").all<{name:string}>();
+    const present=(rows.results||[]).map(row=>row.name);
+    const missing=required.filter(name=>!present.includes(name));
+    return json({status:missing.length?"degraded":"ok",service:"ContextForge MCP",database_binding:"DB",database_accessible:true,required_tables:required,present_tables:present,missing_tables:missing,migration_file:"apps/worker/migrations/0001_initial.sql",action:missing.length?"Apply pending D1 migrations to the database bound as DB.":"No missing required tables detected."},missing.length?503:200);
+  }
   if(path==="/api/documents"&&request.method==="GET") {
     const rows=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,error_message,created_at FROM documents ORDER BY created_at DESC LIMIT 100").all();
     return json(rows.results||[]);
@@ -196,27 +256,36 @@ async function api(request:Request,env:Env,path:string) {
   if(path==="/api/index"&&request.method==="POST") {
     const body=await request.json().catch(()=>null) as {document_id?:string;sections?:Section[]}|null;
     if(!body?.document_id||!/^[0-9a-f-]{36}$/i.test(body.document_id)) return json({error:"A valid document_id UUID is required."},400);
-    try { return json(await indexSections(env,body.document_id,body.sections||[])); }
-    catch(error) { return json({error:error instanceof Error?error.message:"Indexing failed."},400); }
+    return json(await indexSections(env,body.document_id,body.sections||[]));
   }
   if(path==="/api/process"&&request.method==="POST") {
     const body=await request.json().catch(()=>null) as {document_id?:string}|null;
     if(!body?.document_id||!/^[0-9a-f-]{36}$/i.test(body.document_id)) return json({error:"A valid document_id UUID is required."},400);
-    try { return json(await reindexStoredDocument(env,body.document_id)); }
-    catch(error) { return json({error:error instanceof Error?error.message:"Indexing failed."},400); }
+    return json(await reindexStoredDocument(env,body.document_id));
   }
   return json({error:"Not found"},404);
 }
 export default {
   async fetch(request:Request,env:Env):Promise<Response>{
-    const url=new URL(request.url);
-    if(request.method==="GET"&&url.pathname==="/health") return json({status:"ok",service:"ContextForge MCP",version:"1.0.0",platform:"cloudflare",search:"D1 FTS5"});
-    if(url.pathname==="/mcp") {
-      if(!["POST","GET","DELETE"].includes(request.method)) return json({error:"Method not allowed"},405);
-      if(!bearer(request,env)) return json({error:"Unauthorized"},401);
-      return createMcpHandler(()=>createMcpServer(env)).fetch(request);
+    const requestId=crypto.randomUUID();
+    let response:Response;
+    try {
+      const url=new URL(request.url);
+      if(request.method==="GET"&&url.pathname==="/health") response=json({status:"ok",service:"ContextForge MCP",version:"1.1.0",platform:"cloudflare",search:"D1 FTS5",request_id:requestId});
+      else if(url.pathname==="/mcp") {
+        if(!["POST","GET","DELETE"].includes(request.method)) response=json({error:{code:"METHOD_NOT_ALLOWED",message:"This HTTP method is not supported for the MCP endpoint.",category:"request",retryable:false,request_id:requestId,action:"Use POST, GET, or DELETE."}},405);
+        else if(!bearer(request,env)) response=json({error:{code:"AUTHENTICATION_REQUIRED",message:"A valid MCP bearer token is required.",category:"authentication",retryable:false,request_id:requestId,action:"Check the MCP client's Authorization Bearer configuration."}},401);
+        else response=await createMcpHandler(()=>createMcpServer(env)).fetch(request);
+      } else if(url.pathname.startsWith("/api/")) response=await api(request,env,url.pathname);
+      else response=await env.ASSETS.fetch(request);
+    } catch(error) {
+      const mapped=describeError(error,requestId);
+      logFailure(error,request,requestId,mapped.payload.code);
+      response=json({error:mapped.payload},mapped.status);
     }
-    if(url.pathname.startsWith("/api/")) return api(request,env,url.pathname);
-    return env.ASSETS.fetch(request);
+    const headers=new Headers(response.headers);
+    headers.set("x-request-id",requestId);
+    headers.set("x-content-type-options","nosniff");
+    return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
   }
 };
