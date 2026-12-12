@@ -323,7 +323,7 @@ async function upload(request:Request,env:Env,requestId:string) {
   const id=crypto.randomUUID();
   const collection=String(body.collection||"Unsorted").slice(0,100);
   await env.DB.prepare("INSERT OR IGNORE INTO collections(id,name) VALUES(?,?)").bind(crypto.randomUUID(),collection).run();
-  await env.DB.prepare("INSERT INTO documents(id,title,file_name,storage_key,mime_type,file_size_bytes,status,collection,checksum) VALUES(?,?,?,?,?,?,?,?,?)").bind(id,fileName.replace(/\\.[^.]+$/,""),fileName,"local-only:"+id,mime[ext]||"application/octet-stream",fileSize,"uploaded",collection,checksum).run();
+  await env.DB.prepare("INSERT INTO documents(id,title,file_name,storage_key,mime_type,file_size_bytes,status,collection,checksum) VALUES(?,?,?,?,?,?,?,?,?)").bind(id,fileName.replace(/\.[^.]+$/,""),fileName,"local-only:"+id,mime[ext]||"application/octet-stream",fileSize,"uploaded",collection,checksum).run();
   const document=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,created_at FROM documents WHERE id=?").bind(id).first();
   return json({document,message:"Document details saved. The original file stayed in your browser; only extracted text will be sent to ContextForge."},201);
 }
@@ -393,7 +393,7 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
       sections=[...previous,...body.sections.filter(section=>!seen.has(section.location+"|"+section.text))];
     }
     const result=await indexSections(env,existing.id,sections);
-    await env.DB.prepare("UPDATE documents SET file_name=COALESCE(?,file_name),title=COALESCE(?,title),file_size_bytes=COALESCE(?,file_size_bytes),checksum=COALESCE(?,checksum),collection=COALESCE(?,collection),updated_at=datetime('now') WHERE id=?").bind(body.file_name||null,body.file_name?body.file_name.replace(/\\.[^.]+$/,""):null,body.file_size_bytes||null,body.checksum||null,body.collection||null,existing.id).run();
+    await env.DB.prepare("UPDATE documents SET file_name=COALESCE(?,file_name),title=COALESCE(?,title),file_size_bytes=COALESCE(?,file_size_bytes),checksum=COALESCE(?,checksum),collection=COALESCE(?,collection),updated_at=datetime('now') WHERE id=?").bind(body.file_name||null,body.file_name?body.file_name.replace(/\.[^.]+$/,""):null,body.file_size_bytes||null,body.checksum||null,body.collection||null,existing.id).run();
     return json({...result,duplicate:true,strategy:body.strategy});
   }
   const documentContentMatch=path.match(/^\/api\/documents\/([0-9a-f-]{36})\/content$/i);
