@@ -134,7 +134,7 @@ export default function Home() {
     event.preventDefault(); setBusy(true); setMessage("");
     try {
       const response = await fetch("/api/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password }) });
-      const data = await readJson<{ authenticated?: boolean }>(response);
+      await readJson<{ authenticated?: boolean }>(response);
       setAuthenticated(true); setPassword(""); await loadDocuments();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Login failed."); }
     finally { setBusy(false); }
