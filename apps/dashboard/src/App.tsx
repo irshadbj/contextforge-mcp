@@ -213,8 +213,7 @@ async function extractSections(file: File): Promise<Section[]> {
     const workbook = XLSX.read(await file.arrayBuffer(), { type: "array", cellDates: true });
     return workbook.SheetNames.map((name) => {
       const text = clean(XLSX.utils.sheet_to_csv(workbook.Sheets[name], { blankrows: false }));
-      return { text, lines: text.split(/\\r?
-/).map((line) => ({ runs: [{ text: line }] })), location: "Sheet: " + name, section: name };
+      return { text, lines: text.split(/\r?\n/).map((line) => ({ runs: [{ text: line }] })), location: "Sheet: " + name, section: name };
     }).filter((section) => section.text);
   }
   if (["txt","md"].includes(ext)) {
@@ -284,7 +283,8 @@ export default function Home() {
     event.preventDefault();
     if (!file) return;
     if (file.size > 25 * 1024 * 1024) { setMessage("Maximum upload size is 25 MB."); return; }
-    const driveFileId=(file as File & {driveFileId?:string}).driveFileId;\n    let stage = "Local file extraction";
+    const driveFileId=(file as File & {driveFileId?:string}).driveFileId;
+    let stage = "Local file extraction";
     setBusy(true); setProcessingId("upload"); setMessage("Extracting text locally in your browser…");
     try {
       const sections = await extractSections(file);
@@ -311,7 +311,8 @@ export default function Home() {
           method: "POST", headers: { "content-type": "application/json" },
           body: JSON.stringify({ sections, strategy, file_name: file.name, file_size_bytes: file.size, checksum, collection })
         });
-        const result = await readJson<{ chunks?: number }>(merged);\n        if (driveFileId) await readJson(await fetch("/api/drive/attach",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({drive_file_id:driveFileId,document_id:duplicate.id})}));
+        const result = await readJson<{ chunks?: number }>(merged);
+        if (driveFileId) await readJson(await fetch("/api/drive/attach",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({drive_file_id:driveFileId,document_id:duplicate.id})}));
         setMessage((strategy === "merge" ? "Merged into existing document: " : "Replaced existing document content: ") + file.name + " (" + (result.chunks || 0) + " searchable passages).");
       } else {
         const data = await readJson<{ document: { id: string } }>(response);
@@ -321,7 +322,8 @@ export default function Home() {
           method: "POST", headers: { "content-type": "application/json" },
           body: JSON.stringify({ document_id: data.document.id, sections })
         });
-        const result = await readJson<{ chunks?: number }>(indexed);\n        if (driveFileId) await readJson(await fetch("/api/drive/attach",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({drive_file_id:driveFileId,document_id:data.document.id})}));
+        const result = await readJson<{ chunks?: number }>(indexed);
+        if (driveFileId) await readJson(await fetch("/api/drive/attach",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({drive_file_id:driveFileId,document_id:data.document.id})}));
         setMessage("Indexed " + file.name + " (" + result.chunks + " searchable passages).");
       }
       setFile(null); await Promise.all([loadDocuments(), loadCollections()]);
@@ -436,7 +438,8 @@ export default function Home() {
         <a className="brandLink" href="/" aria-label="ContextForge home"><span className="brandMark">CF</span><span className="brandText">ContextForge</span></a>
         <button className="logoutButton" onClick={logout}><span aria-hidden="true">↗</span> Sign out</button>
       </header>
-      <GoogleDrivePanel onFile={(selected) => { setFile(selected); setMessage("Selected a Google Drive file. Choose a collection and run Extract and index."); }} busy={busy} />\n      <section className="panel addPanel">
+      <GoogleDrivePanel onFile={(selected) => { setFile(selected); setMessage("Selected a Google Drive file. Choose a collection and run Extract and index."); }} busy={busy} />
+      <section className="panel addPanel">
         <form onSubmit={upload} className="uploadGrid">
           <label className="filePicker">
             <span>{file ? file.name : "Choose a PDF, PPTX, DOCX, image, spreadsheet or text file"}</span>
