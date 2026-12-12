@@ -289,7 +289,7 @@ export default function Home() {
           <button type="button" className="secondary" onClick={() => { setShowCreateCollection(false); setNewCollection(""); }}>Cancel</button>
         </form>}
         {diagnostics && <section className={"diagnostics " + (diagnostics.status === "ok" ? "healthy" : "degraded")} aria-live="polite"><strong>System diagnostics: {diagnostics.status || "error"}</strong><p>{diagnostics.action || "Diagnostic check completed."}</p>{diagnostics.missing_tables?.length > 0 && <p>Missing tables: {diagnostics.missing_tables.join(", ")}</p>}{diagnostics.present_tables && <p>Detected tables: {diagnostics.present_tables.join(", ")}</p>}{diagnostics.request_id && <p>Request ID: {diagnostics.request_id}</p>}</section>}
-        <input className="searchInput" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter by title, collection or status…" />
+        <input className="searchInput" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter by filename, collection or status…" />
         <div className="collectionGroups">
           {collections.map((item) => {
             const items = filtered.filter((doc) => doc.collection === item.name);
