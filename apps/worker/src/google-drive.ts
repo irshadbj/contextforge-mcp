@@ -79,6 +79,14 @@ export async function handleDriveCallback(request:Request,env:DriveEnv) {
   return Response.redirect(new URL("/?drive=connected",url.origin).toString(),302);
 }
 export async function handleDriveApi(request:Request,env:DriveEnv,path:string) {
+  // Google Drive is optional. When configuration is absent or partial, do not touch Drive D1 tables.
+  const configured=Boolean(env.GOOGLE_CLIENT_ID&&env.GOOGLE_CLIENT_SECRET&&env.GOOGLE_API_KEY&&env.GOOGLE_CLOUD_PROJECT_NUMBER&&env.GOOGLE_TOKEN_ENCRYPTION_KEY);
+  if(!configured) {
+    if(path==="/api/drive/status"&&request.method==="GET") return json({configured:false,connected:false,google_email:null,scopes:null,source_count:0,stale_count:0,missing_count:0});
+    if(path==="/api/drive/sources"&&request.method==="GET") return json([]);
+    if(path==="/api/drive/connect"||path==="/api/drive/picker-config") return json({error:"Google Drive is optional and is not configured. Add all five Google Drive Worker variables/secrets to enable it."},503);
+    return json({error:"Google Drive is not configured. Local uploads and indexing are unaffected."},503);
+  }
   if(path==="/api/drive/connect"&&request.method==="GET") {
     if(!env.GOOGLE_CLIENT_ID||!env.GOOGLE_CLIENT_SECRET||!env.GOOGLE_TOKEN_ENCRYPTION_KEY) return json({error:"Google Drive integration is not configured. Add the required Worker secrets first."},503);
     const state=random(32);
@@ -205,6 +213,8 @@ export async function handleDriveApi(request:Request,env:DriveEnv,path:string) {
   return json({error:"Google Drive route not found."},404);
 }
 export async function scheduledDriveSync(env:DriveEnv) {
+  // No credentials (or only a partial configuration) means Drive is disabled; skip all D1 work.
+  if(!env.GOOGLE_CLIENT_ID||!env.GOOGLE_CLIENT_SECRET||!env.GOOGLE_API_KEY||!env.GOOGLE_CLOUD_PROJECT_NUMBER||!env.GOOGLE_TOKEN_ENCRYPTION_KEY) return;
   const row=await connection(env);
   if(!row) return;
   const state=await env.DB.prepare("SELECT start_page_token FROM google_drive_sync_state WHERE id='primary'").first<{start_page_token:string|null}>();
