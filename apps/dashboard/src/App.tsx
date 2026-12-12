@@ -303,7 +303,7 @@ export default function Home() {
         const duplicateData = await response.json() as { error?: { duplicate?: { id: string; file_name: string } } };
         const duplicate = duplicateData.error?.duplicate;
         if (!duplicate?.id) throw new Error("A duplicate file was detected, but its existing document could not be identified.");
-        const choice = window.prompt("This exact file already exists as " + duplicate.file_name + ". Type MERGE to combine content or REPLACE to replace indexed content. Cancel to leave the library unchanged.");
+        const choice = driveFileId ? "REPLACE" : window.prompt("This exact file already exists as " + duplicate.file_name + ". Type MERGE to combine content or REPLACE to replace indexed content. Cancel to leave the library unchanged.");
         const strategy = choice?.trim().toLowerCase();
         if (strategy !== "merge" && strategy !== "replace") throw new Error("Duplicate upload cancelled. No library changes were made.");
         stage = strategy === "merge" ? "Merging duplicate document" : "Replacing duplicate document";
