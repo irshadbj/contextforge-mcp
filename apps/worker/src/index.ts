@@ -11,10 +11,11 @@ interface Env {
   APP_NAME?: string;
   MAX_UPLOAD_MB?: string;
 }
-type Section = { text: string; location: string; page?: number; slide?: number; section?: string };
+type ImageAsset = { data_uri: string; mime_type: string; alt: string };
+type Section = { text: string; location: string; page?: number; slide?: number; section?: string; images?: ImageAsset[] };
 type Chunk = { id: string; document_id: string; job_id: string; chunk_index: number; content: string; location_label: string; page_number: number | null; slide_number: number | null; section_title: string | null; citation: string };
-const allowed = new Set(["pdf","pptx","docx","txt","md","html","htm","csv","xls","xlsx"]);
-const mime: Record<string,string> = { pdf:"application/pdf", pptx:"application/vnd.openxmlformats-officedocument.presentationml.presentation", docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document", xls:"application/vnd.ms-excel", xlsx:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", csv:"text/csv", txt:"text/plain", md:"text/markdown", html:"text/html", htm:"text/html" };
+const allowed = new Set(["pdf","pptx","docx","txt","md","html","htm","csv","xls","xlsx","jpg","jpeg","png","webp","gif"]);
+const mime: Record<string,string> = { jpg:"image/jpeg", jpeg:"image/jpeg", png:"image/png", webp:"image/webp", gif:"image/gif", pdf:"application/pdf", pptx:"application/vnd.openxmlformats-officedocument.presentationml.presentation", docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document", xls:"application/vnd.ms-excel", xlsx:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", csv:"text/csv", txt:"text/plain", md:"text/markdown", html:"text/html", htm:"text/html" };
 const json = (data: unknown, status=200) => Response.json(data, { status });
 const clean = (s:string) => s.replace(/\r/g,"").replace(/[\t ]+\n/g,"\n").replace(/\n{3,}/g,"\n\n").trim();
 
@@ -139,7 +140,14 @@ async function indexSections(env:Env,id:string,sections:Section[]) {
   const doc=await env.DB.prepare("SELECT id,title,active_job_id FROM documents WHERE id=?").bind(id).first<{id:string;title:string;active_job_id:string|null}>();
   if(!doc) throw new Error("Document not found.");
   if(!Array.isArray(sections)||sections.length<1||sections.length>5000) throw new Error("No valid extracted sections were supplied.");
-  const normalized=sections.map((s)=>({text:typeof s.text==="string"?clean(s.text):"",location:typeof s.location==="string"?s.location.slice(0,200):"Document",page:Number.isInteger(s.page)?s.page:undefined,slide:Number.isInteger(s.slide)?s.slide:undefined,section:typeof s.section==="string"?s.section.slice(0,200):undefined})).filter(s=>s.text);
+  const normalized=sections.map((s)=>({
+    text:typeof s.text==="string"?clean(s.text):"",
+    location:typeof s.location==="string"?s.location.slice(0,200):"Document",
+    page:Number.isInteger(s.page)?s.page:undefined,
+    slide:Number.isInteger(s.slide)?s.slide:undefined,
+    section:typeof s.section==="string"?s.section.slice(0,200):undefined,
+    images:Array.isArray(s.images)?s.images.slice(0,20).filter((image)=>image&&typeof image.data_uri==="string"&&/^data:image\/(jpeg|png|webp|gif);base64,/i.test(image.data_uri)&&image.data_uri.length<=210_000).map((image)=>({data_uri:image.data_uri,mime_type:"image/jpeg",alt:typeof image.alt==="string"?image.alt.slice(0,200):"Document image"})):undefined
+  })).filter(s=>s.text || s.images?.length);
   const total=normalized.reduce((n,s)=>n+s.text.length,0);
   if(!normalized.length||total>500_000) throw new Error("Extracted text is empty or exceeds the 500,000-character indexing limit.");
   const chunks=makeChunks(normalized,id,crypto.randomUUID(),doc.title);
@@ -166,7 +174,7 @@ async function indexSections(env:Env,id:string,sections:Section[]) {
         ]);
       }
     }
-    return {document_id:id,status:"indexed",sections:normalized.length,chunks:chunks.length,extracted_characters:total};
+    return {document_id:id,status:"indexed",sections:normalized.length,chunks:chunks.length,extracted_characters:total,images:normalized.reduce((n,section)=>n+(section.images?.length||0),0),image_characters:imageBytes};
   } catch(error) {
     try {
       await env.DB.batch([
@@ -240,7 +248,7 @@ async function upload(request:Request,env:Env,requestId:string) {
   const max=(Number(env.MAX_UPLOAD_MB)||25)*1024*1024;
   if(!Number.isSafeInteger(fileSize)||fileSize<1||fileSize>max) return errorResponse("The file size is invalid or exceeds the configured upload limit.",413,requestId,"FILE_SIZE_LIMIT_EXCEEDED","Choose a file smaller than the configured maximum upload size.");
   const ext=fileName.split(".").pop()?.toLowerCase()||"";
-  if(!allowed.has(ext)) return errorResponse("Unsupported file type. Use PDF, PPTX, DOCX, XLSX, XLS, CSV, TXT, Markdown, or HTML.",415,requestId,"UNSUPPORTED_FILE_TYPE","Convert the file to one of the supported formats.");
+  if(!allowed.has(ext)) return errorResponse("Unsupported file type. Use PDF, PPTX, DOCX, XLSX, XLS, CSV, TXT, Markdown, HTML, JPG, PNG, WEBP, or GIF.",415,requestId,"UNSUPPORTED_FILE_TYPE","Convert the file to one of the supported formats.");
   const id=crypto.randomUUID();
   const collection=String(body.collection||"Unsorted").slice(0,100);
   await env.DB.prepare("INSERT OR IGNORE INTO collections(id,name) VALUES(?,?)").bind(crypto.randomUUID(),collection).run();
