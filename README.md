@@ -5,7 +5,7 @@ ContextForge is a private, source-grounded study library for AI assistants. Uplo
 ## What it does
 
 - Extracts text from PDFs, presentations, word-processing files, spreadsheets, and text documents in the browser.
-- Preserves page and slide locations where the source format provides them.
+- Preserves page and slide locations where the source format provides them, with compressed embedded-image previews.
 - Indexes extracted passages in Cloudflare D1 using SQLite FTS5 full-text search.
 - Provides a web dashboard for uploading, organizing, and indexing materials.
 - Exposes the library to compatible AI assistants through an authenticated MCP endpoint.
@@ -25,16 +25,16 @@ Cloudflare Free plan quotas and policies can change. Check current Workers and D
 
 | Format | Extraction |
 |---|---|
-| PDF | Browser-based text extraction with page references |
-| PPTX | Slide text and slide references |
-| DOCX | Document text |
+| PDF | Browser-based text extraction, compressed page previews, and page references |
+| PPTX | Slide text, embedded presentation images, and slide references |
+| DOCX | Document text and embedded images |
 | XLSX / XLS / CSV | Worksheet and table text |
 | TXT / Markdown | Plain text |
-| HTML | Visible page text |
+| HTML | Visible page text |\n| JPG / JPEG / PNG / WEBP / GIF | Compressed image attachment and preview; OCR is not included |
 | Scanned PDFs | Not included; OCR is required |
 | Legacy DOC / PPT | Convert to DOCX / PPTX first |
 
-Original files stay on each user's device and are not uploaded to the server. Text extraction runs locally in the browser; only extracted passages, document details, and page/slide metadata are sent to the Worker and stored in D1. Keep a separate local backup of every source file.
+Original files stay on each user's device and are not uploaded to the server. Extraction runs locally in the browser. Extracted passages, document details, page/slide metadata, and compressed image previews are sent to the Worker and stored in D1. Image data is stored as JPEG data URIs inside each document's extracted-content record; no object-storage service is required. Keep a separate local backup of every source file.
 
 ## Search behavior
 
@@ -85,9 +85,9 @@ For the complete walkthrough, see the [Cloudflare deployment guide](docs/DEPLOYM
 ## Current limitations
 
 - Search is keyword-based, not semantic.
-- OCR for scanned PDFs and images is not included.
+- OCR for scanned PDFs and images is not included. PDF pages are saved as compressed visual previews; embedded PPTX/DOCX media and standalone images are stored as compressed previews.
 - Legacy binary DOC/PPT files must be converted to DOCX/PPTX.
 - Browser extraction is limited by the user's available memory and browser performance.
-- The dashboard currently limits extracted text to 500,000 characters per document.
+- The dashboard currently limits extracted text to 500,000 characters and compressed image data to 850 KB per document. Each stored image is limited to 150 KB after compression.
 - Test retrieval quality with Urdu and other non-Latin scripts before relying on large multilingual collections.
 - Cloudflare Free plan quotas apply. Monitor D1 storage and read/write usage.
