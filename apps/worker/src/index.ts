@@ -132,9 +132,9 @@ function makeChunks(sections:Section[],docId:string,job:string,title:string):Chu
   }
   return out;
 }
-async function search(env:Env, query:string, limit:number): Promise<Record<string,unknown>[]> {
+async function search(env:Env, query:string, limit?:number): Promise<Record<string,unknown>[]> {
   const tokens=query.normalize("NFKC").match(/[\p{L}\p{N}_]+/gu)||[];
-  const unique=[...new Set(tokens)].slice(0,20);
+  const unique=[...new Set(tokens)];
   if(!unique.length) return [];
   const expression=unique.map(token=>'"'+token.replace(/"/g,'""')+'"').join(" OR ");
   const candidateSql="SELECT c.id FROM knowledge_chunks_fts JOIN knowledge_chunks c ON c.id=knowledge_chunks_fts.chunk_id JOIN documents d ON d.id=c.document_id AND d.active_job_id=c.job_id WHERE knowledge_chunks_fts MATCH ? ORDER BY bm25(knowledge_chunks_fts)"+(limit?" LIMIT ?":"");
