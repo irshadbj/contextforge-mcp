@@ -149,7 +149,10 @@ async function extractSections(file: File): Promise<Section[]> {
         canvas.height = Math.max(1, Math.round(viewport.height));
         const context = canvas.getContext("2d");
         let images: ImageAsset[] = [];
-        if (context) {
+        const operators = await page.getOperatorList();
+        const imageOps = new Set([pdfjsLib.OPS.paintImageXObject, pdfjsLib.OPS.paintInlineImageXObject, pdfjsLib.OPS.paintImageMaskXObject]);
+        const hasEmbeddedImages = operators.fnArray.some((operation) => imageOps.has(operation));
+        if (context && hasEmbeddedImages) {
           await page.render({ canvas, canvasContext: context, viewport } as any).promise;
           const rendered = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.55));
           if (rendered) { const image = await compressImage(rendered, "PDF page " + pageNumber); if (image) images = [image]; }
@@ -207,10 +210,10 @@ async function extractSections(file: File): Promise<Section[]> {
   }
   if (["xlsx","xls","csv"].includes(ext)) {
     const workbook = XLSX.read(await file.arrayBuffer(), { type: "array", cellDates: true });
-    return workbook.SheetNames.map((name) => ({
-      text: clean(XLSX.utils.sheet_to_csv(workbook.Sheets[name], { blankrows: false })),
-      location: "Sheet: " + name, section: name
-    })).filter((section) => section.text);
+    return workbook.SheetNames.map((name) => {
+      const text = clean(XLSX.utils.sheet_to_csv(workbook.Sheets[name], { blankrows: false }));
+      return { text, lines: text.split(/\\r?\\n/).map((line) => ({ runs: [{ text: line }] })), location: "Sheet: " + name, section: name };
+    }).filter((section) => section.text);
   }
   if (["txt","md"].includes(ext)) {
     const text = clean(await file.text());
