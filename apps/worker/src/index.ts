@@ -281,6 +281,21 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
     }
     return json({id,name,description:typeof body?.description==="string"?body.description.trim().slice(0,500):null},201);
   }
+  const documentPreviewMatch=path.match(/^\/api\/documents\/([0-9a-f-]{36})$/i);
+  if(documentPreviewMatch&&request.method==="GET") {
+    const document=await env.DB.prepare("SELECT file_name,status,extracted_text FROM documents WHERE id=?").bind(documentPreviewMatch[1]).first<{file_name:string;status:string;extracted_text:string|null}>();
+    if(!document) return errorResponse("Document not found.",404,requestId,"DOCUMENT_NOT_FOUND","Refresh the library and select an existing document.");
+    let sections:Section[]=[];
+    if(document.extracted_text) {
+      try {
+        const parsed=JSON.parse(document.extracted_text);
+        if(Array.isArray(parsed)) sections=parsed.filter((item)=>item&&typeof item.text==="string").map((item)=>({text:item.text,location:typeof item.location==="string"?item.location:"Document",page:Number.isInteger(item.page)?item.page:undefined,slide:Number.isInteger(item.slide)?item.slide:undefined,section:typeof item.section==="string"?item.section:undefined}));
+      } catch {
+        sections=[{text:document.extracted_text,location:"Extracted text"}];
+      }
+    }
+    return json({file_name:document.file_name,status:document.status,sections});
+  }
   if(path==="/api/documents"&&request.method==="GET") {
     const rows=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,error_message,created_at FROM documents ORDER BY created_at DESC LIMIT 100").all();
     return json(rows.results||[]);
