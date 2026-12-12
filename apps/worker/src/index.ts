@@ -65,7 +65,10 @@ function describeError(error:unknown,requestId:string):{status:number;payload:Er
   }
   return {status,payload:{code,message,category,retryable,request_id:requestId,action}};
 }
-function errorResponse(message:string,status:number,requestId:string,code="REQUEST_INVALID",action="Review the request and try again.") {\n  return json({error:{code,message,category:status>=500?"server":"validation",retryable:false,request_id:requestId,action}},status);\n}\nfunction logFailure(error:unknown,request:Request,requestId:string,code:string) {
+function errorResponse(message:string,status:number,requestId:string,code="REQUEST_INVALID",action="Review the request and try again.") {
+  return json({error:{code,message,category:status>=500?"server":"validation",retryable:false,request_id:requestId,action}},status);
+}
+function logFailure(error:unknown,request:Request,requestId:string,code:string) {
   const err=error instanceof Error?error:new Error(String(error));
   console.error(JSON.stringify({level:"error",event:"request_failed",service:"contextforge-mcp",request_id:requestId,method:request.method,path:new URL(request.url).pathname,code,error_name:err.name,error_message:err.message,stack:err.stack}));
 }
@@ -268,6 +271,7 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
 export default {
   async fetch(request:Request,env:Env):Promise<Response>{
     const requestId=crypto.randomUUID();
+    const startedAt=Date.now();
     let response:Response;
     try {
       const url=new URL(request.url);
@@ -283,7 +287,8 @@ export default {
       logFailure(error,request,requestId,mapped.payload.code);
       response=json({error:mapped.payload},mapped.status);
     }
-    console.log(JSON.stringify({level:response.status>=500?"error":"info",event:"request_complete",service:"contextforge-mcp",request_id:requestId,method:request.method,path:new URL(request.url).pathname,status:response.status,duration_ms:Date.now()-startedAt}));\n    const headers=new Headers(response.headers);
+    console.log(JSON.stringify({level:response.status>=500?"error":"info",event:"request_complete",service:"contextforge-mcp",request_id:requestId,method:request.method,path:new URL(request.url).pathname,status:response.status,duration_ms:Date.now()-startedAt}));
+    const headers=new Headers(response.headers);
     headers.set("x-request-id",requestId);
     headers.set("x-content-type-options","nosniff");
     return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
