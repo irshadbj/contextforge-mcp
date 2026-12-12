@@ -128,7 +128,7 @@ export default function Home() {
         try { await loadDocuments(); }
         catch (error) { setMessage(error instanceof Error ? error.message : "Could not load documents."); }
       }
-    }).catch(() => setAuthenticated(false));
+    }).catch((error) => { setMessage(error instanceof Error ? "Session check failed. " + error.message : "Session check failed."); setAuthenticated(false); });
   }, [loadDocuments]);
 
   async function login(event: FormEvent) {
@@ -145,17 +145,20 @@ export default function Home() {
     event.preventDefault();
     if (!file) return;
     if (file.size > 25 * 1024 * 1024) { setMessage("Maximum upload size is 25 MB."); return; }
+    let stage = "Local file extraction";
     setBusy(true); setProcessingId("upload"); setMessage("Extracting text locally in your browser…");
     try {
       const sections = await extractSections(file);
       const total = sections.reduce((sum, section) => sum + section.text.length, 0);
       if (!sections.length || total > 500_000) throw new Error("No selectable text was found, or extracted text exceeds the 500,000-character indexing limit. Scanned PDFs require OCR.");
+      stage = "Saving document details to D1";
       setMessage("Saving document details; the original file stays on your device…");
       const response = await fetch("/api/upload", {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ file_name: file.name, file_size_bytes: file.size, collection })
       });
       const data = await readJson<{ document: { id: string } }>(response);
+      stage = "Indexing extracted text in D1";
       setMessage("Indexing extracted text in D1…");
       const indexed = await fetch("/api/index", {
         method: "POST", headers: { "content-type": "application/json" },
@@ -165,7 +168,7 @@ export default function Home() {
       setMessage("Indexed " + file.name + " (" + result.chunks + " searchable passages).");
       setFile(null); await loadDocuments();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Upload or indexing failed.");
+      setMessage(stage + " failed. " + (error instanceof Error ? error.message : "Unexpected upload or indexing error."));
       await loadDocuments().catch(() => undefined);
     } finally { setBusy(false); setProcessingId(""); }
   }
