@@ -1,4 +1,5 @@
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+import { handleOAuth, isOAuthPath, validateOAuthBearer } from "./oauth";
 import * as z from "zod/v4";
 
 interface Env {
@@ -323,9 +324,10 @@ export default {
       if(request.method==="GET"&&url.pathname==="/health") response=json({status:"ok",service:"ContextForge MCP",version:"1.1.0",platform:"cloudflare",search:"D1 FTS5",request_id:requestId});
       else if(url.pathname==="/mcp") {
         if(!["POST","GET","DELETE"].includes(request.method)) response=json({error:{code:"METHOD_NOT_ALLOWED",message:"This HTTP method is not supported for the MCP endpoint.",category:"request",retryable:false,request_id:requestId,action:"Use POST, GET, or DELETE."}},405);
-        else if(!bearer(request,env)) response=json({error:{code:"AUTHENTICATION_REQUIRED",message:"A valid MCP bearer token is required.",category:"authentication",retryable:false,request_id:requestId,action:"Check the MCP client's Authorization Bearer configuration."}},401);
+        else if(!bearer(request,env)&&!await validateOAuthBearer(request,env)) response=new Response(JSON.stringify({error:{code:"AUTHENTICATION_REQUIRED",message:"A valid bearer token is required.",category:"authentication",retryable:false,request_id:requestId,action:"Complete OAuth authorization or configure the legacy API key."}}),{status:401,headers:{"content-type":"application/json","www-authenticate":'Bearer resource_metadata="'+url.origin+'/.well-known/oauth-protected-resource/mcp"'}});
         else response=await createMcpHandler(()=>createMcpServer(env)).fetch(request);
-      } else if(url.pathname.startsWith("/api/")) response=await api(request,env,url.pathname,requestId);
+      } else if(isOAuthPath(url.pathname)) response=await handleOAuth(request,env,url.pathname);
+      else if(url.pathname.startsWith("/api/")) response=await api(request,env,url.pathname,requestId);
       else response=await env.ASSETS.fetch(request);
     } catch(error) {
       const mapped=describeError(error,requestId);
