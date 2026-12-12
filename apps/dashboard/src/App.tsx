@@ -108,22 +108,29 @@ async function extractSections(file: File): Promise<Section[]> {
   if (ext === "pptx") {
     const zip = await JSZip.loadAsync(await file.arrayBuffer());
     const paths = Object.keys(zip.files).filter((path) => /^ppt\/slides\/slide\d+\.xml$/.test(path))
-      .sort((a,b) => Number(a.match(/slide(\d+)/)?.[1]) - Number(b.match(/slide(\d+)/)?.[1]));
+      .sort((x,y) => Number(x.match(/slide(\d+)/)?.[1]) - Number(y.match(/slide(\d+)/)?.[1]));
     const sections: Section[] = [];
-    const mediaFiles = Object.keys(zip.files).filter((name) => /^ppt\/media\//i.test(name) && !zip.files[name].dir);
-    const images: ImageAsset[] = [];
-    for (const mediaPath of mediaFiles) {
-      const image = await compressImage(await zip.files[mediaPath].async("blob"), "Presentation image: " + mediaPath.split("/").pop());
-      if (image) images.push(image);
-      if (images.length >= 12) break;
-    }
-    for (let index = 0; index < paths.length; index++) {
-      const path = paths[index];
+    for (const path of paths) {
       const xml = await zip.file(path)!.async("text");
       const slide = Number(path.match(/slide(\d+)/)?.[1]);
       const text = clean([...xml.matchAll(/<a:t[^>]*>([\s\S]*?)<\/a:t>/g)].map((match) => decodeXml(match[1])).join(" "));
-      const slideImages = index === 0 ? images : [];
-      if (text || slideImages.length) sections.push({ text: text || "Slide contains embedded images; OCR is not available.", location: "Slide " + slide, slide, images: slideImages });
+      const relPath = path.replace("slides/", "slides/_rels/") + ".rels";
+      const relXml = zip.file(relPath) ? await zip.file(relPath)!.async("text") : "";
+      const rels = new Map<string,string>();
+      for (const match of relXml.matchAll(/<Relationship\b([^>]+)\/?\s*>/g)) {
+        const id = match[1].match(/\bId="([^"]+)"/)?.[1];
+        const target = match[1].match(/\bTarget="([^"]+)"/)?.[1];
+        if (id && target && /\/media\//.test(target)) rels.set(id, target.replace(/^\.\.\//, "ppt/"));
+      }
+      const images: ImageAsset[] = [];
+      for (const ref of xml.matchAll(/\br:embed="([^"]+)"/g)) {
+        const mediaPath = rels.get(ref[1]);
+        if (!mediaPath || !zip.file(mediaPath)) continue;
+        const image = await compressImage(await zip.file(mediaPath)!.async("blob"), "Slide " + slide + " image");
+        if (image) images.push(image);
+        if (images.length >= 12) break;
+      }
+      if (text || images.length) sections.push({ text: text || "Slide contains embedded images; OCR is not available.", location: "Slide " + slide, slide, images });
     }
     return sections;
   }
