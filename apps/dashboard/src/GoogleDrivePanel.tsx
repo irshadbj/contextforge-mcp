@@ -29,6 +29,7 @@ function loadPicker():Promise<void> {
 }
 export default function GoogleDrivePanel({onFile,busy=false}:Props) {
   const [connected,setConnected]=useState(false);
+  const [configured,setConfigured]=useState(false);
   const [email,setEmail]=useState("");
   const [sources,setSources]=useState<DriveSource[]>([]);
   const [loading,setLoading]=useState(true);
@@ -37,7 +38,7 @@ export default function GoogleDrivePanel({onFile,busy=false}:Props) {
   const refresh=useCallback(async()=>{
     const [statusResponse,sourcesResponse]=await Promise.all([fetch("/api/drive/status",{cache:"no-store"}),fetch("/api/drive/sources",{cache:"no-store"})]);
     const status=await json(statusResponse),items=await json(sourcesResponse);
-    setConnected(Boolean(status.connected));setEmail(status.google_email||"");setSources(items);
+    setConfigured(Boolean(status.configured));setConnected(Boolean(status.connected));setEmail(status.google_email||"");setSources(items);
   },[]);
   useEffect(()=>{refresh().catch(e=>setMessage(e.message)).finally(()=>setLoading(false));},[refresh]);
   async function connect() {
@@ -105,7 +106,7 @@ export default function GoogleDrivePanel({onFile,busy=false}:Props) {
     finally { setWorking(false); }
   }
   return <section className="panel drivePanel">
-    <div className="sectionHead"><div><h2>Google Drive</h2><p className="muted small">Selected files and folders · manual and scheduled change checks</p></div><span className="tag">{loading?"Checking…":connected?"Connected":"Not connected"}</span></div>
+    <div className="sectionHead"><div><h2>Google Drive</h2><p className="muted small">Selected files and folders · manual and scheduled change checks</p></div><span className="tag">{loading?"Checking…":!configured?"Not configured":connected?"Connected":"Not connected"}</span></div>
     {connected ? <>
       <p className="muted small">Connected account: {email||"Google account"}</p>
       <div className="toolbar driveToolbar">
@@ -117,7 +118,7 @@ export default function GoogleDrivePanel({onFile,busy=false}:Props) {
         <div className="driveSourceInfo"><strong>{source.name}</strong><span className="muted small">{source.mime_type} · {source.sync_status}</span></div>
         <button type="button" className="miniButton" disabled={working||busy||source.sync_status==="missing"||source.mime_type==="application/vnd.google-apps.folder"} onClick={()=>importSource(source)}>Import / refresh</button>
       </div>)}</div> : <div className="empty">No Drive files selected yet.</div>}
-    </> : <div className="toolbar"><button type="button" disabled={working||loading} onClick={connect}>Connect Google Drive</button></div>}
+    </> : <div className="toolbar"><button type="button" disabled={working||loading||!configured} onClick={connect}>Connect Google Drive</button>{!configured&&<span className="muted small">Optional: add the Google Drive Worker variables and secrets to enable this source. Local uploads work without them.</span>}</div>}
     {message&&<div className="notice">{message}</div>}
   </section>;
 }
