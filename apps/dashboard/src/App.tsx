@@ -73,7 +73,10 @@ function richLinesFromPdf(content: any): RichLine[] {
   return [...groups.entries()].sort((a,b) => b[0] - a[0]).map(([,runs]) => ({ runs }));
 }
 async function compressImage(blob: Blob, alt: string): Promise<ImageAsset | null> {
-  const bitmap = await createImageBitmap(blob);
+  // Office files can contain WDP, EMF and TIFF images that browsers may not decode.
+  // Skip an unsupported embedded image rather than failing the entire document.
+  let bitmap: ImageBitmap;
+  try { bitmap = await createImageBitmap(blob); } catch { return null; }
   let scale = Math.min(1, 1200 / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d");
@@ -131,7 +134,7 @@ async function extractSections(file: File): Promise<Section[]> {
   const ext = file.name.split(".").pop()?.toLowerCase() || "";
   if (["jpg","jpeg","png","webp","gif"].includes(ext)) {
     const image = await compressImage(file, file.name);
-    if (!image) throw new Error("The image could not be compressed below the 150 KB storage limit.");
+    if (!image) throw new Error("The image format could not be decoded by this browser, or it could not be compressed below the 150 KB storage limit. Convert it to PNG or JPEG and try again.");
     return [{ text: "Image attachment: " + file.name, location: "Image", section: "Image", images: [image] }];
   }
   if (ext === "pdf") {
@@ -183,14 +186,22 @@ async function extractSections(file: File): Promise<Section[]> {
         if (id && target && /\/media\//.test(target)) rels.set(id, target.replace(/^\.\.\//, "ppt/"));
       }
       const images: ImageAsset[] = [];
+      let skippedImages = 0;
       for (const ref of xml.matchAll(/\br:embed="([^"]+)"/g)) {
         const mediaPath = rels.get(ref[1]);
         if (!mediaPath || !zip.file(mediaPath)) continue;
         const image = await compressImage(await zip.file(mediaPath)!.async("blob"), "Slide " + slide + " image");
         if (image) images.push(image);
+        else skippedImages++;
         if (images.length >= 12) break;
       }
-      if (text || images.length) sections.push({ text: text || "Slide contains embedded images; OCR is not available.", lines, location: "Slide " + slide, slide, images });
+      const imageNote = skippedImages
+        ? "\nNote: " + skippedImages + " embedded image(s) were skipped because this browser cannot decode their format."
+        : "";
+      if (text || images.length || skippedImages) sections.push({
+        text: (text || (images.length ? "Slide contains embedded images; OCR is not available." : "Slide contains images that this browser cannot decode; OCR is not available.")) + imageNote,
+        lines, location: "Slide " + slide, slide, images
+      });
     }
     return sections;
   }
@@ -202,12 +213,20 @@ async function extractSections(file: File): Promise<Section[]> {
     const text = clean(lines.map((line) => line.runs.map((run) => run.text).join("")).join("\n"));
     const mediaFiles = Object.keys(zip.files).filter((name) => /^word\/media\//i.test(name) && !zip.files[name].dir);
     const images: ImageAsset[] = [];
+    let skippedImages = 0;
     for (const mediaPath of mediaFiles) {
       const image = await compressImage(await zip.files[mediaPath].async("blob"), "Document image: " + mediaPath.split("/").pop());
       if (image) images.push(image);
+      else skippedImages++;
       if (images.length >= 20) break;
     }
-    return text || images.length ? [{ text: text || "Document contains embedded images; OCR is not available.", lines, location: "Document body", section: "Document body", images }] : [];
+    const imageNote = skippedImages
+      ? "\\nNote: " + skippedImages + " embedded image(s) were skipped because this browser cannot decode their format."
+      : "";
+    return text || images.length || skippedImages ? [{
+      text: (text || (images.length ? "Document contains embedded images; OCR is not available." : "Document contains images that this browser cannot decode; OCR is not available.")) + imageNote,
+      lines, location: "Document body", section: "Document body", images
+    }] : [];
   }
   if (["xlsx","xls","csv"].includes(ext)) {
     const workbook = XLSX.read(await file.arrayBuffer(), { type: "array", cellDates: true });
@@ -288,6 +307,8 @@ export default function Home() {
       const sections = await extractSections(file);
       const total = sections.reduce((sum, section) => sum + section.text.length, 0);
       const imageBytes = sections.reduce((sum, section) => sum + (section.images || []).reduce((n, image) => n + image.data_uri.length, 0), 0);
+      const skippedImageCount = sections.reduce((sum, section) => sum + Number(section.text.match(/Note: (\d+) embedded image\(s\) were skipped/)?.[1] || 0), 0);
+      const imageWarning = skippedImageCount ? " " + skippedImageCount + " embedded image(s) skipped (unsupported browser format)." : "";
       if (!sections.length || total > 500_000) throw new Error("No usable content was found, or extracted text exceeds the 500,000-character indexing limit.");
       if (imageBytes > 1_700_000) throw new Error("Embedded images exceed the 1.7 MB per-document storage budget after compression. Split the source document or remove a few images.");
       stage = "Saving document details to D1";
@@ -314,7 +335,7 @@ export default function Home() {
         passageCount = result.chunks || 0;
         if (driveFileId) await readJson(await fetch("/api/drive/attach",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({drive_file_id:driveFileId,document_id:duplicate.id})}));
         await Promise.all([loadDocuments(), loadCollections()]);
-        return (strategy === "merge" ? "Merged " : "Replaced ") + file.name + " (" + formatBytes(file.size) + " · " + passageCount + " searchable passages).";
+        return (strategy === "merge" ? "Merged " : "Replaced ") + file.name + " (" + formatBytes(file.size) + " · " + passageCount + " searchable passages)." + imageWarning;
       } else {
         const data = await readJson<{ document: { id: string } }>(response);
         stage = "Indexing extracted text in D1";
@@ -327,7 +348,7 @@ export default function Home() {
         passageCount = result.chunks || 0;
         if (driveFileId) await readJson(await fetch("/api/drive/attach",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({drive_file_id:driveFileId,document_id:data.document.id})}));
         await Promise.all([loadDocuments(), loadCollections()]);
-        return "Indexed " + file.name + " (" + formatBytes(file.size) + " · " + passageCount + " searchable passages).";
+        return "Indexed " + file.name + " (" + formatBytes(file.size) + " · " + passageCount + " searchable passages)." + imageWarning;
       }
     } catch (error) {
       await loadDocuments().catch(() => undefined);
