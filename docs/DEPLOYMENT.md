@@ -20,17 +20,9 @@ Document extraction takes place in each user's browser. Original files are not u
 4. Copy its database ID.
 5. Keep the ID private. Do not commit your personal database ID to this public repository.
 
-The repository's `apps/worker/wrangler.toml` contains a placeholder:
+The repository keeps a placeholder in `apps/worker/wrangler.toml` so personal database IDs are not committed to public source control. During deployment, a small preparation script reads the `D1_DATABASE_ID` build variable and inserts it into the temporary build copy of the configuration. The value is not written back to GitHub.
 
-```toml
-[[d1_databases]]
-binding = "DB"
-database_name = "contextforge-db"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
-migrations_dir = "migrations"
-```
-
-For a public repository, do not replace the placeholder in a public commit with your personal ID. Instead, create a private deployment branch or private fork and put your database ID in that deployment's `wrangler.toml`. The Worker name in the Cloudflare dashboard must be `contextforge`, matching the `name` in `apps/worker/wrangler.toml`.
+The Worker name in the Cloudflare dashboard must be `contextforge`, matching the `name` in `apps/worker/wrangler.toml`.
 
 ## 2. Connect GitHub using Workers Builds
 
@@ -50,12 +42,20 @@ For a public repository, do not replace the placeholder in a public commit with 
 | Deploy command | `pnpm run deploy` |
 | Preview builds | Disabled initially |
 
+In the same Workers Builds settings, add this **build variable** under **Build variables and secrets**:
+
+| Name | Value |
+|---|---|
+| `D1_DATABASE_ID` | The database ID copied from your `contextforge-db` D1 database |
+
+This is a build-time configuration value, not a Worker runtime secret. It is available to the deployment script only while the build runs. Do not put it in the public repository.
+
 **Important:** Do not use the default `npx wrangler deploy` command. This is a pnpm workspace. Wrangler is installed in `apps/worker`, and the root `pnpm run deploy` script first builds the dashboard and then deploys the Worker from the correct workspace.
 
 7. Save the configuration and start the first deployment.
 8. Wait for the build and deployment to complete. Cloudflare will provide a `workers.dev` URL for the Worker.
 
-Workers Builds installs the project's dependencies and runs the configured deployment command. It uses the Wrangler version declared by the project.
+Workers Builds installs the project's dependencies and runs the configured deployment command. The root deployment script injects the D1 ID from the build variable, builds the dashboard, and then invokes the Wrangler version declared in the Worker workspace.
 
 ## 3. Apply the D1 migration
 
