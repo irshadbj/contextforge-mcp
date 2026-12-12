@@ -82,7 +82,11 @@ After the first successful deployment:
 |---|---|
 | `ADMIN_API_KEY` | Bearer token used by MCP clients. |
 | `DASHBOARD_PASSWORD` | Password used to sign in to the dashboard. |
-| `SESSION_SECRET` | Secret used to sign dashboard login sessions. |\n| `GOOGLE_CLIENT_ID` | Google OAuth web client ID (optional until Drive is enabled). |\n| `GOOGLE_CLIENT_SECRET` | Google OAuth web client secret. |\n| `GOOGLE_API_KEY` | Google Picker API key restricted to your deployment origin. |\n| `GOOGLE_TOKEN_ENCRYPTION_KEY` | Base64-encoded 32-byte key used to encrypt Google tokens in D1. |
+| `SESSION_SECRET` | Secret used to sign dashboard login sessions. |
+| `GOOGLE_CLIENT_ID` | Google OAuth web client ID (optional until Drive is enabled). |
+| `GOOGLE_CLIENT_SECRET` | Google OAuth web client secret. |
+| `GOOGLE_API_KEY` | Google Picker API key restricted to your deployment origin. |
+| `GOOGLE_TOKEN_ENCRYPTION_KEY` | Base64-encoded 32-byte key used to encrypt Google tokens in D1. |
 
 Generate three different, long, random values. Do not reuse your Cloudflare password or another account password. Save the secrets and deploy the updated Worker if Cloudflare requests it.
 
@@ -104,7 +108,11 @@ Current limits:
 - Scanned PDFs and standalone images are not searchable by image contents because OCR is not included. PDF pages, PPTX/DOCX embedded images, and standalone image files can still be stored as compressed visual previews.
 - Legacy DOC/PPT files must be converted to DOCX/PPTX.
 
-## 6. Configure optional Google Drive access\n\nFollow [Google Drive integration](GOOGLE_DRIVE.md) to create a Google Cloud OAuth web client, enable the Drive API and Picker, add the exact `/drive/callback` redirect URI, and set the four Google Worker secrets. Apply migration `0004_google_drive.sql` before using the Drive panel. The dashboard then offers selected-file/folder selection. The six-hour Cron Trigger checks the Drive Changes API and marks changed sources as stale; refresh/re-index the marked items from the dashboard. The scheduled check does not run browser-based PDF/Office extraction while the browser is closed.\n\n## 7. Connect an MCP client
+## 6. Configure optional Google Drive access
+
+Follow [Google Drive integration](GOOGLE_DRIVE.md) to create a Google Cloud OAuth web client, enable the Drive API and Picker, add the exact `/drive/callback` redirect URI, and set the four Google Worker secrets. Apply migration `0004_google_drive.sql` before using the Drive panel. The dashboard then offers selected-file/folder selection. The six-hour Cron Trigger checks the Drive Changes API and marks changed sources as stale; refresh/re-index the marked items from the dashboard. The scheduled check does not run browser-based PDF/Office extraction while the browser is closed.
+
+## 7. Connect an MCP client
 
 Use this endpoint:
 
