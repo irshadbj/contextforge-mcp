@@ -65,7 +65,7 @@ function describeError(error:unknown,requestId:string):{status:number;payload:Er
   }
   return {status,payload:{code,message,category,retryable,request_id:requestId,action}};
 }
-function logFailure(error:unknown,request:Request,requestId:string,code:string) {
+function errorResponse(message:string,status:number,requestId:string,code="REQUEST_INVALID",action="Review the request and try again.") {\n  return json({error:{code,message,category:status>=500?"server":"validation",retryable:false,request_id:requestId,action}},status);\n}\nfunction logFailure(error:unknown,request:Request,requestId:string,code:string) {
   const err=error instanceof Error?error:new Error(String(error));
   console.error(JSON.stringify({level:"error",event:"request_failed",service:"contextforge-mcp",request_id:requestId,method:request.method,path:new URL(request.url).pathname,code,error_name:err.name,error_message:err.message,stack:err.stack}));
 }
@@ -213,17 +213,17 @@ function createMcpServer(env:Env) {
   });
   return server;
 }
-async function upload(request:Request,env:Env) {
-  if(!await session(request,env)) return json({error:"Authentication required."},401);
+async function upload(request:Request,env:Env,requestId:string) {
+  if(!await session(request,env)) return errorResponse("Your session has expired or is not valid.",401,requestId,"AUTHENTICATION_REQUIRED","Sign in again, then repeat the operation.");
   const body=await request.json().catch(()=>null) as {file_name?:string;file_size_bytes?:number;collection?:string}|null;
-  if(!body||typeof body.file_name!=="string"||!body.file_name.trim()) return json({error:"A file name is required."},400);
+  if(!body||typeof body.file_name!=="string"||!body.file_name.trim()) return errorResponse("A file name is required.",400,requestId,"FILE_NAME_REQUIRED","Choose a supported file and try again.");
   const fileName=body.file_name.trim().slice(0,180);
-  if(fileName.includes("/")||fileName.includes(String.fromCharCode(92))||fileName==="."||fileName==="..") return json({error:"Invalid file name."},400);
+  if(fileName.includes("/")||fileName.includes(String.fromCharCode(92))||fileName==="."||fileName==="..") return errorResponse("The supplied file name is invalid.",400,requestId,"INVALID_FILE_NAME","Rename the file without path separators and retry.");
   const fileSize=Number(body.file_size_bytes);
   const max=(Number(env.MAX_UPLOAD_MB)||25)*1024*1024;
-  if(!Number.isSafeInteger(fileSize)||fileSize<1||fileSize>max) return json({error:"File exceeds the 25 MB upload limit."},413);
+  if(!Number.isSafeInteger(fileSize)||fileSize<1||fileSize>max) return errorResponse("The file size is invalid or exceeds the configured upload limit.",413,requestId,"FILE_SIZE_LIMIT_EXCEEDED","Choose a file smaller than the configured maximum upload size.");
   const ext=fileName.split(".").pop()?.toLowerCase()||"";
-  if(!allowed.has(ext)) return json({error:"Unsupported file type. Use PDF, PPTX, DOCX, XLSX, XLS, CSV, TXT, Markdown, or HTML."},415);
+  if(!allowed.has(ext)) return errorResponse("Unsupported file type. Use PDF, PPTX, DOCX, XLSX, XLS, CSV, TXT, Markdown, or HTML.",415,requestId,"UNSUPPORTED_FILE_TYPE","Convert the file to one of the supported formats.");
   const id=crypto.randomUUID();
   const collection=String(body.collection||"Unsorted").slice(0,100);
   await env.DB.prepare("INSERT OR IGNORE INTO collections(id,name) VALUES(?,?)").bind(crypto.randomUUID(),collection).run();
@@ -231,11 +231,11 @@ async function upload(request:Request,env:Env) {
   const document=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,created_at FROM documents WHERE id=?").bind(id).first();
   return json({document,message:"Document details saved. The original file stayed in your browser; only extracted text will be sent to ContextForge."},201);
 }
-async function api(request:Request,env:Env,path:string) {
+async function api(request:Request,env:Env,path:string,requestId:string) {
   if(path==="/api/session"&&request.method==="GET") return json({authenticated:await session(request,env)});
   if(path==="/api/session"&&request.method==="POST") {
     const body=await request.json().catch(()=>null) as {password?:string}|null;
-    if(!body||typeof body.password!=="string"||!env.DASHBOARD_PASSWORD||body.password!==env.DASHBOARD_PASSWORD) return json({error:"Incorrect password or dashboard password is not configured."},401);
+    if(!body||typeof body.password!=="string"||!env.DASHBOARD_PASSWORD||body.password!==env.DASHBOARD_PASSWORD) return errorResponse("The password is incorrect or dashboard authentication is not configured.",401,requestId,"LOGIN_FAILED","Verify the dashboard password secret in Worker settings.");
     const expiry=String(Date.now()+7*24*60*60*1000);
     return new Response(JSON.stringify({authenticated:true}),{headers:{"content-type":"application/json","set-cookie":sessionCookie(expiry+"."+await sign(expiry,env.SESSION_SECRET),604800)}});
   }
@@ -246,16 +246,16 @@ async function api(request:Request,env:Env,path:string) {
     const rows=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','view') ORDER BY name").all<{name:string}>();
     const present=(rows.results||[]).map(row=>row.name);
     const missing=required.filter(name=>!present.includes(name));
-    return json({status:missing.length?"degraded":"ok",service:"ContextForge MCP",database_binding:"DB",database_accessible:true,required_tables:required,present_tables:present,missing_tables:missing,migration_file:"apps/worker/migrations/0001_initial.sql",action:missing.length?"Apply pending D1 migrations to the database bound as DB.":"No missing required tables detected."},missing.length?503:200);
+    return json({status:missing.length?"degraded":"ok",service:"ContextForge MCP",database_binding:"DB",database_accessible:true,required_tables:required,present_tables:present,missing_tables:missing,migration_file:"apps/worker/migrations/0001_initial.sql",action:missing.length?"Apply pending D1 migrations to the database bound as DB.":"No missing required tables detected.",request_id:requestId},missing.length?503:200);
   }
   if(path==="/api/documents"&&request.method==="GET") {
     const rows=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,error_message,created_at FROM documents ORDER BY created_at DESC LIMIT 100").all();
     return json(rows.results||[]);
   }
-  if(path==="/api/upload"&&request.method==="POST") return upload(request,env);
+  if(path==="/api/upload"&&request.method==="POST") return upload(request,env,requestId);
   if(path==="/api/index"&&request.method==="POST") {
     const body=await request.json().catch(()=>null) as {document_id?:string;sections?:Section[]}|null;
-    if(!body?.document_id||!/^[0-9a-f-]{36}$/i.test(body.document_id)) return json({error:"A valid document_id UUID is required."},400);
+    if(!body?.document_id||!/^[0-9a-f-]{36}$/i.test(body.document_id)) return errorResponse("A valid document_id UUID is required.",400,requestId,"INVALID_DOCUMENT_ID","Refresh the library and select a valid document.");
     return json(await indexSections(env,body.document_id,body.sections||[]));
   }
   if(path==="/api/process"&&request.method==="POST") {
@@ -263,7 +263,7 @@ async function api(request:Request,env:Env,path:string) {
     if(!body?.document_id||!/^[0-9a-f-]{36}$/i.test(body.document_id)) return json({error:"A valid document_id UUID is required."},400);
     return json(await reindexStoredDocument(env,body.document_id));
   }
-  return json({error:"Not found"},404);
+  return errorResponse("The requested API route or HTTP method does not exist.",404,requestId,"API_ROUTE_NOT_FOUND","Check the API path and HTTP method.");
 }
 export default {
   async fetch(request:Request,env:Env):Promise<Response>{
@@ -276,14 +276,14 @@ export default {
         if(!["POST","GET","DELETE"].includes(request.method)) response=json({error:{code:"METHOD_NOT_ALLOWED",message:"This HTTP method is not supported for the MCP endpoint.",category:"request",retryable:false,request_id:requestId,action:"Use POST, GET, or DELETE."}},405);
         else if(!bearer(request,env)) response=json({error:{code:"AUTHENTICATION_REQUIRED",message:"A valid MCP bearer token is required.",category:"authentication",retryable:false,request_id:requestId,action:"Check the MCP client's Authorization Bearer configuration."}},401);
         else response=await createMcpHandler(()=>createMcpServer(env)).fetch(request);
-      } else if(url.pathname.startsWith("/api/")) response=await api(request,env,url.pathname);
+      } else if(url.pathname.startsWith("/api/")) response=await api(request,env,url.pathname,requestId);
       else response=await env.ASSETS.fetch(request);
     } catch(error) {
       const mapped=describeError(error,requestId);
       logFailure(error,request,requestId,mapped.payload.code);
       response=json({error:mapped.payload},mapped.status);
     }
-    const headers=new Headers(response.headers);
+    console.log(JSON.stringify({level:response.status>=500?"error":"info",event:"request_complete",service:"contextforge-mcp",request_id:requestId,method:request.method,path:new URL(request.url).pathname,status:response.status,duration_ms:Date.now()-startedAt}));\n    const headers=new Headers(response.headers);
     headers.set("x-request-id",requestId);
     headers.set("x-content-type-options","nosniff");
     return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
