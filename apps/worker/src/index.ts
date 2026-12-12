@@ -42,6 +42,14 @@ function describeError(error:unknown,requestId:string):{status:number;payload:Er
     code="DATABASE_BINDING_UNAVAILABLE";category="configuration";status=503;
     message="The Worker cannot access its D1 database binding.";
     action="In Worker Settings → Bindings, add the D1 database as the variable DB and select contextforge-db.";
+  } else if(lower.includes("too many sql variables")) {
+    code="DATABASE_QUERY_LIMIT_EXCEEDED";category="database";status=413;
+    message="This operation exceeded the database query-size limit.";
+    action="Reduce the size of the document or split the indexing operation into smaller batches.";
+  } else if(lower.includes("fts5: syntax error")||lower.includes("malformed match expression")) {
+    code="SEARCH_QUERY_INVALID";category="validation";status=400;
+    message="The search expression could not be interpreted by the full-text search engine.";
+    action="Simplify the search terms and remove special search operators.";
   } else if(lower.includes("constraint failed")||lower.includes("unique constraint")) {
     code="DATABASE_CONSTRAINT_ERROR";category="database";status=409;
     message="The database rejected this change because it conflicts with an existing record or data constraint.";
@@ -159,11 +167,16 @@ async function indexSections(env:Env,id:string,sections:Section[]) {
     }
     return {document_id:id,status:"indexed",sections:normalized.length,chunks:chunks.length,extracted_characters:total};
   } catch(error) {
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM knowledge_chunks_fts WHERE document_id=? AND job_id=?").bind(id,job),
-      env.DB.prepare("DELETE FROM knowledge_chunks WHERE document_id=? AND job_id=?").bind(id,job),
-      env.DB.prepare("UPDATE documents SET status=CASE WHEN active_job_id IS NULL THEN 'failed' ELSE 'indexed' END,error_message=?,updated_at=datetime('now') WHERE id=?").bind(error instanceof Error?error.message.slice(0,1500):"Indexing failed.",id)
-    ]);
+    try {
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM knowledge_chunks_fts WHERE document_id=? AND job_id=?").bind(id,job),
+        env.DB.prepare("DELETE FROM knowledge_chunks WHERE document_id=? AND job_id=?").bind(id,job),
+        env.DB.prepare("UPDATE documents SET status=CASE WHEN active_job_id IS NULL THEN 'failed' ELSE 'indexed' END,error_message=?,updated_at=datetime('now') WHERE id=?").bind(error instanceof Error?error.message.slice(0,1500):"Indexing failed.",id)
+      ]);
+    } catch(cleanupError) {
+      const cleanup=cleanupError instanceof Error?cleanupError:new Error(String(cleanupError));
+      console.error(JSON.stringify({level:"error",event:"index_cleanup_failed",document_id:id,error_name:cleanup.name,error_message:cleanup.message,stack:cleanup.stack}));
+    }
     throw error;
   }
 }
