@@ -110,7 +110,17 @@ export async function handleDriveApi(request:Request,env:DriveEnv,path:string) {
       if(!response.ok) throw new Error("Could not read selected Google Drive file "+id+" ("+response.status+").");
       const file=await response.json() as {id:string;name:string;mimeType:string;parents?:string[];webViewLink?:string;modifiedTime?:string;version?:string;md5Checksum?:string;trashed?:boolean};
       if(file.trashed) continue;
-      await env.DB.prepare("INSERT INTO google_drive_sources(id,drive_file_id,name,mime_type,parent_folder_id,web_view_link,modified_time,revision_id,md5_checksum) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(drive_file_id) DO UPDATE SET name=excluded.name,mime_type=excluded.mime_type,parent_folder_id=excluded.parent_folder_id,web_view_link=excluded.web_view_link,modified_time=excluded.modified_time,revision_id=excluded.revision_id,md5_checksum=excluded.md5_checksum,sync_status=CASE WHEN google_drive_sources.modified_time<>excluded.modified_time THEN 'stale' ELSE google_drive_sources.sync_status END,updated_at=datetime('now')").bind(crypto.randomUUID(),file.id,file.name,file.mimeType,file.parents?.[0]||null,file.webViewLink||null,file.modifiedTime||null,file.version||null,file.md5Checksum||null).run();
+      let candidates=[file];
+      if(file.mimeType==="application/vnd.google-apps.folder") {
+        const q=new URLSearchParams({q:"'"+file.id+"' in parents and trashed=false",pageSize:"100",fields:"files(id,name,mimeType,parents,webViewLink,modifiedTime,version,md5Checksum,trashed),nextPageToken"});
+        const listing=await fetch("https://www.googleapis.com/drive/v3/files?"+q.toString(),{headers:{authorization:"Bearer "+token}});
+        if(!listing.ok) throw new Error("The selected folder is visible, but its authorized child files could not be listed ("+listing.status+").");
+        const children=await listing.json() as {files?:typeof candidates};
+        candidates=(children.files||[]).filter(child=>!child.trashed&&child.mimeType!=="application/vnd.google-apps.folder");
+      }
+      for(const candidate of candidates) {
+        await env.DB.prepare("INSERT INTO google_drive_sources(id,drive_file_id,name,mime_type,parent_folder_id,web_view_link,modified_time,revision_id,md5_checksum) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(drive_file_id) DO UPDATE SET name=excluded.name,mime_type=excluded.mime_type,parent_folder_id=excluded.parent_folder_id,web_view_link=excluded.web_view_link,modified_time=excluded.modified_time,revision_id=excluded.revision_id,md5_checksum=excluded.md5_checksum,sync_status=CASE WHEN google_drive_sources.modified_time<>excluded.modified_time THEN 'stale' ELSE google_drive_sources.sync_status END,updated_at=datetime('now')").bind(crypto.randomUUID(),candidate.id,candidate.name,candidate.mimeType,candidate.parents?.[0]||null,candidate.webViewLink||null,candidate.modifiedTime||null,candidate.version||null,candidate.md5Checksum||null).run();
+      }
     }
     return json({selected:ids.length});
   }
@@ -141,6 +151,19 @@ export async function handleDriveApi(request:Request,env:DriveEnv,path:string) {
       } else break;
     }
     return json({checked:true,changed,deleted,stale_file_ids:staleIds,notice:"Changed files are marked for re-import. Refresh their content from the dashboard to update the index."});
+  }
+  if(path==="/api/drive/attach"&&request.method==="POST") {
+    const body=await request.json().catch(()=>null) as {drive_file_id?:string;document_id?:string}|null;
+    if(!body?.drive_file_id||!body.document_id) return json({error:"drive_file_id and document_id are required."},400);
+    const source=await env.DB.prepare("SELECT drive_file_id,revision_id,web_view_link FROM google_drive_sources WHERE drive_file_id=?").bind(body.drive_file_id).first<{drive_file_id:string;revision_id:string|null;web_view_link:string|null}>();
+    if(!source) return json({error:"The selected Drive source was not found."},404);
+    const doc=await env.DB.prepare("SELECT id FROM documents WHERE id=?").bind(body.document_id).first<{id:string}>();
+    if(!doc) return json({error:"The indexed document was not found."},404);
+    await env.DB.batch([
+      env.DB.prepare("UPDATE google_drive_sources SET document_id=?,sync_status='indexed',last_synced_at=datetime('now'),last_error=NULL,updated_at=datetime('now') WHERE drive_file_id=?").bind(body.document_id,body.drive_file_id),
+      env.DB.prepare("UPDATE documents SET source_type='google_drive',source_provider='google_drive',source_file_id=?,source_revision=?,source_url=?,updated_at=datetime('now') WHERE id=?").bind(body.drive_file_id,source.revision_id,source.web_view_link,body.document_id)
+    ]);
+    return json({attached:true,document_id:body.document_id});
   }
   const downloadMatch=path.match(/^\\/api\\/drive\\/download\\/([A-Za-z0-9_-]{5,200})$/);
   if(downloadMatch&&request.method==="GET") {
