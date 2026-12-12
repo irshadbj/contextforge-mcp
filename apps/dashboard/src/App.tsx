@@ -341,6 +341,7 @@ export default function Home() {
     setBusy(true);
     setProcessingId("upload");
     const results: string[] = [];
+    const failedFiles: File[] = [];
     try {
       for (let index = 0; index < files.length; index++) {
         const current = files[index];
@@ -348,10 +349,11 @@ export default function Home() {
         try {
           results.push(await uploadOne(current));
         } catch (error) {
+          failedFiles.push(current);
           results.push("Failed " + current.name + " (" + formatBytes(current.size) + "): " + (error instanceof Error ? error.message : "Unexpected error."));
         }
       }
-      setFiles([]);
+      setFiles(failedFiles);
       await Promise.all([loadDocuments(), loadCollections()]);
       setMessage(results.join("\n"));
     } finally {
