@@ -7,7 +7,7 @@ ContextForge is a private, source-grounded study library for AI assistants. Uplo
 - Extracts text from PDFs, presentations, word-processing files, spreadsheets, and text documents in the browser.
 - Preserves page and slide locations where the source format provides them, with compressed embedded-image previews.
 - Indexes extracted passages in Cloudflare D1 using SQLite FTS5 full-text search.
-- Provides a web dashboard for uploading, organizing, and indexing materials.
+- Provides a web dashboard for uploading, organizing, and indexing materials.\n- Connects a selected-file Google Drive source, imports Google Docs/Sheets/Slides and supported files, and checks selected sources for changes manually and on a schedule.
 - Exposes the library to compatible AI assistants through an authenticated MCP endpoint.
 
 ## Cloudflare architecture
@@ -37,7 +37,7 @@ Cloudflare Free plan quotas and policies can change. Check current Workers and D
 
 Original files stay on each user's device and are not uploaded to the server. Extraction runs locally in the browser. Extracted passages, document details, page/slide metadata, and compressed image previews are sent to the Worker and stored in D1. Image data is stored as JPEG data URIs inside each document's extracted-content record; no object-storage service is required. Keep a separate local backup of every source file.
 
-## Search behavior
+## Google Drive source\n\nSee [Google Drive integration](docs/GOOGLE_DRIVE.md) for the selected-file access model, Google Cloud setup, token security, D1 migration, and synchronization behavior. Google Drive is optional; local uploads continue to work. The integration uses the `drive.file` scope rather than full-drive read access.\n\n## Search behavior
 
 Search uses **D1 FTS5 full-text keyword matching**. It is not vector or semantic search: a query generally needs to contain words that also occur in the source material. This design avoids paid vector infrastructure and keeps the deployment simpler.
 
