@@ -3,7 +3,8 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import pdfWorker from "pdfjs-dist/legacy/build/pdf.worker.mjs?url";
 import JSZip from "jszip";
-import * as XLSX from "xlsx";\nimport GoogleDrivePanel from "./GoogleDrivePanel";
+import * as XLSX from "xlsx";
+import GoogleDrivePanel from "./GoogleDrivePanel";
 
 (pdfjsLib as typeof pdfjsLib & { GlobalWorkerOptions: { workerSrc: string } }).GlobalWorkerOptions.workerSrc = pdfWorker;
 
