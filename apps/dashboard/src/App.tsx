@@ -469,7 +469,7 @@ export default function Home() {
       <section className="panel addPanel">
         <form onSubmit={upload} className="uploadGrid">
           <label className="filePicker">
-            <span>{files.length ? files.length + " file(s) selected · " + files.map((item) => item.name).join(", ") : "Choose one or more PDF, PPTX, DOCX, image, spreadsheet or text files"}</span>
+            <span>{files.length ? files.length + " file(s) selected · " + formatBytes(files.reduce((sum, item) => sum + item.size, 0)) + " total · " + files.map((item) => item.name).join(", ") : "Choose one or more PDF, PPTX, DOCX, image, spreadsheet or text files"}</span>
             <input type="file" multiple accept=".pdf,.pptx,.docx,.xlsx,.xls,.csv,.txt,.md,.html,.htm,.jpg,.jpeg,.png,.webp,.gif" onChange={(event) => setFiles(Array.from(event.target.files || []))} />
           </label>
           <select aria-label="Collection" value={collection} onChange={(event) => setCollection(event.target.value)}>{collections.map((item) => <option key={item.id} value={item.name}>{item.name}</option>)}</select>
