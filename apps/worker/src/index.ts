@@ -451,7 +451,7 @@ export default {
           else response=await createMcpHandler(()=>createMcpServer(env,admin||scope.includes("contextforge.write"))).fetch(request);
         }
       } else if(url.pathname==="/drive/callback"&&request.method==="GET") response=await handleDriveCallback(request,env);
-      } else if(isOAuthPath(url.pathname)) response=await handleOAuth(request,env,url.pathname);
+      else if(isOAuthPath(url.pathname)) response=await handleOAuth(request,env,url.pathname);
       else if(url.pathname.startsWith("/api/")) response=await api(request,env,url.pathname,requestId);
       else response=await env.ASSETS.fetch(request);
     } catch(error) {
