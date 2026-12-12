@@ -1,5 +1,6 @@
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { handleOAuth, isOAuthPath, validateOAuthBearer } from "./oauth";
+import { handleDriveApi, handleDriveCallback, scheduledDriveSync } from "./google-drive";
 import * as z from "zod/v4";
 
 interface Env {
@@ -10,6 +11,11 @@ interface Env {
   SESSION_SECRET: string;
   APP_NAME?: string;
   MAX_UPLOAD_MB?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  GOOGLE_API_KEY?: string;
+  GOOGLE_CLOUD_PROJECT_NUMBER?: string;
+  GOOGLE_TOKEN_ENCRYPTION_KEY?: string;
 }
 type ImageAsset = { data_uri: string; mime_type: string; alt: string };
 type RichRun = { text: string; bold?: boolean; italic?: boolean; underline?: boolean; fontSize?: number; fontFamily?: string; color?: string };
@@ -150,7 +156,7 @@ async function indexSections(env:Env,id:string,sections:Section[]) {
     slide:Number.isInteger(s.slide)?s.slide:undefined,
     section:typeof s.section==="string"?s.section.slice(0,200):undefined,
     images:Array.isArray(s.images)?s.images.slice(0,20).filter((image)=>image&&typeof image.data_uri==="string"&&/^data:image\/(jpeg|png|webp|gif);base64,/i.test(image.data_uri)&&image.data_uri.length<=210_000).map((image)=>({data_uri:image.data_uri,mime_type:"image/jpeg",alt:typeof image.alt==="string"?image.alt.slice(0,200):"Document image"})):undefined,
-    lines:Array.isArray(s.lines)?s.lines.slice(0,20000).map((line)=>({runs:Array.isArray(line.runs)?line.runs.slice(0,500).filter((run)=>run&&typeof run.text==="string").map((run)=>({text:run.text.slice(0,20000),bold:Boolean(run.bold),italic:Boolean(run.italic),underline:Boolean(run.underline),fontSize:Number.isFinite(run.fontSize)?Math.min(200,Math.max(1,run.fontSize)):undefined,fontFamily:typeof run.fontFamily==="string"?run.fontFamily.slice(0,100):undefined,color:typeof run.color==="string"&&/^#[0-9a-f]{6}$/i.test(run.color)?run.color:undefined})):[]})).filter((line)=>line.runs.length):undefined
+    lines:Array.isArray(s.lines)?s.lines.slice(0,20000).map((line)=>({runs:Array.isArray(line.runs)?line.runs.slice(0,500).filter((run)=>run&&typeof run.text==="string").map((run)=>({text:run.text.slice(0,20000),bold:Boolean(run.bold),italic:Boolean(run.italic),underline:Boolean(run.underline),fontSize:typeof run.fontSize==="number"&&Number.isFinite(run.fontSize)?Math.min(200,Math.max(1,run.fontSize)):undefined,fontFamily:typeof run.fontFamily==="string"?run.fontFamily.slice(0,100):undefined,color:typeof run.color==="string"&&/^#[0-9a-f]{6}$/i.test(run.color)?run.color:undefined})):[]})).filter((line)=>line.runs.length):undefined
   })).filter(s=>s.text || s.images?.length);
   const total=normalized.reduce((n,s)=>n+s.text.length,0);
   const imageBytes=normalized.reduce((n,s)=>n+(s.images||[]).reduce((m,image)=>m+image.data_uri.length,0),0);
@@ -340,12 +346,13 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
   }
   if(path==="/api/session"&&request.method==="DELETE") return new Response(JSON.stringify({authenticated:false}),{headers:{"content-type":"application/json","set-cookie":sessionCookie("",0)}});
   if(!await session(request,env)) return errorResponse("Your session has expired or is not valid.",401,requestId,"AUTHENTICATION_REQUIRED","Sign in again, then repeat the operation.");
+  if(path.startsWith("/api/drive/")) return handleDriveApi(request,env,path);
   if(path==="/api/diagnostics"&&request.method==="GET") {
-    const required=["collections","documents","knowledge_chunks","knowledge_chunks_fts","ingestion_jobs"];
+    const required=["collections","documents","knowledge_chunks","knowledge_chunks_fts","ingestion_jobs","google_drive_connections","google_drive_oauth_states","google_drive_sources","google_drive_sync_state"];
     const rows=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','view') ORDER BY name").all<{name:string}>();
     const present=(rows.results||[]).map(row=>row.name);
     const missing=required.filter(name=>!present.includes(name));
-    return json({status:missing.length?"degraded":"ok",service:"ContextForge MCP",database_binding:"DB",database_accessible:true,required_tables:required,present_tables:present,missing_tables:missing,migration_file:"apps/worker/migrations/0001_initial.sql",action:missing.length?"Apply pending D1 migrations to the database bound as DB.":"No missing required tables detected.",request_id:requestId},missing.length?503:200);
+    return json({status:missing.length?"degraded":"ok",service:"ContextForge MCP",database_binding:"DB",database_accessible:true,required_tables:required,present_tables:present,missing_tables:missing,migration_file:"apps/worker/migrations/0004_google_drive.sql",action:missing.length?"Apply pending D1 migrations to the database bound as DB.":"No missing required tables detected.",request_id:requestId},missing.length?503:200);
   }
   if(path==="/api/collections"&&request.method==="GET") {
     const rows=await env.DB.prepare("SELECT id,name,description,created_at FROM collections ORDER BY name COLLATE NOCASE").all();
@@ -367,7 +374,7 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
     return json({id,name,description:typeof body?.description==="string"?body.description.trim().slice(0,500):null},201);
   }
   if(path==="/api/documents"&&request.method==="GET") {
-    const rows=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,checksum,error_message,created_at FROM documents ORDER BY created_at DESC LIMIT 100").all();
+    const rows=await env.DB.prepare("SELECT d.id,d.title,d.file_name,d.file_size_bytes,d.status,d.collection,d.checksum,d.error_message,d.created_at,(SELECT COUNT(*) FROM knowledge_chunks c WHERE c.document_id=d.id AND c.job_id=d.active_job_id) AS passage_count FROM documents d ORDER BY d.created_at DESC LIMIT 100").all();
     return json(rows.results||[]);
   }
   const documentMatch=path.match(/^\/api\/documents\/([0-9a-f-]{36})$/i);
@@ -443,7 +450,8 @@ export default {
           if(!scope) response=new Response(JSON.stringify({error:{code:"AUTHENTICATION_REQUIRED",message:"A valid bearer token is required.",category:"authentication",retryable:false,request_id:requestId,action:"Complete OAuth authorization or configure the legacy API key."}}),{status:401,headers:{"content-type":"application/json","www-authenticate":'Bearer resource_metadata="'+url.origin+'/.well-known/oauth-protected-resource/mcp"'}});
           else response=await createMcpHandler(()=>createMcpServer(env,admin||scope.includes("contextforge.write"))).fetch(request);
         }
-      } else if(isOAuthPath(url.pathname)) response=await handleOAuth(request,env,url.pathname);
+      } else if(url.pathname==="/drive/callback"&&request.method==="GET") response=await handleDriveCallback(request,env);
+      else if(isOAuthPath(url.pathname)) response=await handleOAuth(request,env,url.pathname);
       else if(url.pathname.startsWith("/api/")) response=await api(request,env,url.pathname,requestId);
       else response=await env.ASSETS.fetch(request);
     } catch(error) {
@@ -456,5 +464,8 @@ export default {
     headers.set("x-request-id",requestId);
     headers.set("x-content-type-options","nosniff");
     return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
+  },
+  async scheduled(_event:ScheduledController,env:Env,ctx:ExecutionContext) {
+    ctx.waitUntil(scheduledDriveSync(env).catch(error=>console.error(JSON.stringify({event:"google_drive_scheduled_sync_failed",message:error instanceof Error?error.message:"Unknown error"}))));
   }
 };

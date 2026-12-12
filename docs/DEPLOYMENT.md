@@ -57,7 +57,7 @@ This is a build-time configuration value, not a Worker runtime secret. It is ava
 
 Workers Builds installs the project's dependencies and runs the configured deployment command. The root deployment script injects the D1 ID from the build variable, builds the dashboard, and then invokes the Wrangler version declared in the Worker workspace.
 
-## 3. Apply all D1 migrations in order, including `0003_checksums.sql`
+## 3. Apply all D1 migrations in order, including `0004_google_drive.sql`
 
 Before using the application, create its database tables.
 
@@ -66,7 +66,7 @@ Before using the application, create its database tables.
 3. Open `apps/worker/migrations/0001_initial.sql` in the GitHub repository, copy the complete SQL contents into the D1 Console, and execute it.
 4. Repeat with `apps/worker/migrations/0002_oauth.sql` to create the OAuth client, authorization-code, and token tables.
 5. Run `apps/worker/migrations/0003_checksums.sql` to add unique SHA-256 document checksums and persist OAuth permission scopes.
-6. Confirm that the library tables, the `documents.checksum` column, and the `scope` columns on `oauth_codes` and `oauth_tokens` exist.
+6. Run `apps/worker/migrations/0004_google_drive.sql` to create the optional Google Drive connection, selected-source, and sync-state tables.\n7. Confirm that the library tables, the `documents.checksum` column, the `scope` columns on `oauth_codes` and `oauth_tokens`, and the Google Drive tables exist.
 
 Apply every migration in numerical order. Do not skip a migration or execute `0003_checksums.sql` before `0001_initial.sql` and `0002_oauth.sql`.
 
@@ -83,6 +83,16 @@ After the first successful deployment:
 | `ADMIN_API_KEY` | Bearer token used by MCP clients. |
 | `DASHBOARD_PASSWORD` | Password used to sign in to the dashboard. |
 | `SESSION_SECRET` | Secret used to sign dashboard login sessions. |
+| `GOOGLE_CLIENT_ID` | Google OAuth web client ID (optional until Drive is enabled). |
+| `GOOGLE_CLIENT_SECRET` | Google OAuth web client secret. |
+| `GOOGLE_API_KEY` | Google Picker API key restricted to your deployment origin. |
+| `GOOGLE_TOKEN_ENCRYPTION_KEY` | Base64-encoded 32-byte key used to encrypt Google tokens in D1. |
+
+Also add this non-secret Worker variable under **Settings → Variables and Secrets**:
+
+| Variable name | Value |
+|---|---|
+| `GOOGLE_CLOUD_PROJECT_NUMBER` | Numeric project number from Google Cloud Console → Project info. |
 
 Generate three different, long, random values. Do not reuse your Cloudflare password or another account password. Save the secrets and deploy the updated Worker if Cloudflare requests it.
 
@@ -104,7 +114,11 @@ Current limits:
 - Scanned PDFs and standalone images are not searchable by image contents because OCR is not included. PDF pages, PPTX/DOCX embedded images, and standalone image files can still be stored as compressed visual previews.
 - Legacy DOC/PPT files must be converted to DOCX/PPTX.
 
-## 6. Connect an MCP client
+## 6. Configure optional Google Drive access
+
+Follow [Google Drive integration](GOOGLE_DRIVE.md) only when you are ready to enable Drive. Google Drive is optional: if its five configuration values are absent or incomplete, the Drive panel remains disabled and the scheduled job exits without querying Drive tables. Local upload, indexing, and MCP search continue to work. Apply migration `0004_google_drive.sql` before enabling Drive. The dashboard then offers selected-file/folder selection. The six-hour Cron Trigger checks the Drive Changes API and marks changed sources as stale; refresh/re-index the marked items from the dashboard. The scheduled check does not run browser-based PDF/Office extraction while the browser is closed.
+
+## 7. Connect an MCP client
 
 Use this endpoint:
 
@@ -130,7 +144,7 @@ Available MCP tools:
 - `list_collections` — list collections.
 - `process_document` — re-index a document from its saved extracted text.
 
-## 7. Verify the deployment
+## 8. Verify the deployment
 
 | Address | Expected result |
 |---|---|
@@ -142,17 +156,17 @@ Available MCP tools:
 
 Upload a small text-based PDF or presentation. Wait for its status to become `indexed`, then ask your MCP client a question using words found in that document. Confirm that the retrieved passages include the correct page or slide citations.
 
-## 8. Automatic updates
+## 9. Automatic updates
 
 After Workers Builds is connected, pushes to `main` trigger the configured production build and deployment. Check the build log in **Workers & Pages → contextforge → Builds** if a deployment fails.
 
 Do not commit database IDs, API keys, passwords, session secrets, `.dev.vars`, or other private deployment configuration to the public repository.
 
-## 9. Security, limits, and backups
+## 10. Security, limits, and backups
 
 - Each deployment is a private, single-administrator instance. Do not share administrator credentials.
 - Search is keyword-based, not semantic.
-- OCR for scanned PDFs and images is not included. Compressed images are stored in D1 within the extracted-content JSON, with a maximum of 150 KB per image and 850 KB of image data per document. Large image-heavy documents may exceed this limit; reduce image count or source resolution and retry.
+- OCR for scanned PDFs and images is not included. Compressed images are stored in D1 within the extracted-content JSON, with a maximum of 150 KB per image and 1.7 MB of image data per document. Large image-heavy documents may exceed this limit; reduce image count or source resolution and retry.
 - Browser extraction depends on the user's available memory and browser performance.
 - Test Urdu and other non-Latin scripts with your own materials before relying on large multilingual collections.
 - Cloudflare Free quotas are limited. Review current [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) and [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/); usage beyond included allowances may incur charges.

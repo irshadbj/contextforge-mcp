@@ -3,3 +3,6 @@
 .previewImage{display:block;max-width:100%;max-height:720px;height:auto;object-fit:contain;margin:14px auto 20px;border:1px solid var(--border,#ddd);border-radius:10px;background:#fff}
 
 .collectionTools{display:flex;justify-content:flex-end;padding:0 14px 8px}.dangerButton{background:#3a1d28;border-color:#754052;color:#ffc3cf}.dangerButton:hover{background:#512433;border-color:#a75b70}.documentActions{flex-wrap:wrap;justify-content:flex-end}
+
+.drivePanel{margin-top:18px}.driveToolbar{margin:12px 0}.driveSources{display:grid;gap:8px;margin-top:14px}.driveSource{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:rgba(8,15,27,.35)}.driveSourceInfo{display:grid;min-width:0}.driveSourceInfo strong{overflow-wrap:anywhere}.driveSourceInfo span{overflow-wrap:anywhere}.driveSource button{flex:0 0 auto}
+@media(max-width:620px){.driveSource{align-items:flex-start;flex-direction:column}.driveSource button{width:100%}}

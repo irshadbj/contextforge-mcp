@@ -4,6 +4,7 @@ import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import pdfWorker from "pdfjs-dist/legacy/build/pdf.worker.mjs?url";
 import JSZip from "jszip";
 import * as XLSX from "xlsx";
+import GoogleDrivePanel from "./GoogleDrivePanel";
 
 (pdfjsLib as typeof pdfjsLib & { GlobalWorkerOptions: { workerSrc: string } }).GlobalWorkerOptions.workerSrc = pdfWorker;
 
@@ -13,7 +14,7 @@ type RichLine = { runs: RichRun[] };
 type Section = { text: string; location: string; page?: number; slide?: number; section?: string; images?: ImageAsset[]; lines?: RichLine[] };
 type CollectionRow = { id: string; name: string; description?: string | null; created_at?: string };
 type DocumentRow = {
-  id: string; title: string; file_name: string; file_size_bytes: number;
+  id: string; title: string; file_name: string; file_size_bytes: number; passage_count?: number;
   status: "uploaded" | "queued" | "processing" | "indexed" | "failed";
   collection: string; error_message?: string | null; created_at: string;
 };
@@ -212,7 +213,7 @@ async function extractSections(file: File): Promise<Section[]> {
     const workbook = XLSX.read(await file.arrayBuffer(), { type: "array", cellDates: true });
     return workbook.SheetNames.map((name) => {
       const text = clean(XLSX.utils.sheet_to_csv(workbook.Sheets[name], { blankrows: false }));
-      return { text, lines: text.split(/\\r?\\n/).map((line) => ({ runs: [{ text: line }] })), location: "Sheet: " + name, section: name };
+      return { text, lines: text.split(/\r?\n/).map((line) => ({ runs: [{ text: line }] })), location: "Sheet: " + name, section: name };
     }).filter((section) => section.text);
   }
   if (["txt","md"].includes(ext)) {
@@ -232,7 +233,7 @@ export default function Home() {
   const [password, setPassword] = useState("");
   const [documents, setDocuments] = useState<DocumentRow[]>([]);
   const [collections, setCollections] = useState<CollectionRow[]>([]);
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
   const [collection, setCollection] = useState("Unsorted");
   const [newCollection, setNewCollection] = useState("");
   const [showCreateCollection, setShowCreateCollection] = useState(false);
@@ -278,30 +279,30 @@ export default function Home() {
     finally { setBusy(false); }
   }
 
-  async function upload(event: FormEvent) {
-    event.preventDefault();
-    if (!file) return;
-    if (file.size > 25 * 1024 * 1024) { setMessage("Maximum upload size is 25 MB."); return; }
+  async function uploadOne(file: File): Promise<string> {
+    if (file.size > 25 * 1024 * 1024) throw new Error("Maximum upload size is 25 MB.");
+    const driveFileId=(file as File & {driveFileId?:string}).driveFileId;
     let stage = "Local file extraction";
-    setBusy(true); setProcessingId("upload"); setMessage("Extracting text locally in your browser…");
     try {
+      setMessage("Extracting " + file.name + " (" + formatBytes(file.size) + ") locally in your browser…");
       const sections = await extractSections(file);
       const total = sections.reduce((sum, section) => sum + section.text.length, 0);
       const imageBytes = sections.reduce((sum, section) => sum + (section.images || []).reduce((n, image) => n + image.data_uri.length, 0), 0);
       if (!sections.length || total > 500_000) throw new Error("No usable content was found, or extracted text exceeds the 500,000-character indexing limit.");
       if (imageBytes > 1_700_000) throw new Error("Embedded images exceed the 1.7 MB per-document storage budget after compression. Split the source document or remove a few images.");
       stage = "Saving document details to D1";
-      setMessage("Saving document details; the original file stays on your device…");
+      setMessage("Saving " + file.name + " (" + formatBytes(file.size) + "); the original file stays on your device…");
       const checksum = await checksumFile(file);
       const response = await fetch("/api/upload", {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ file_name: file.name, file_size_bytes: file.size, collection, checksum })
       });
+      let passageCount = 0;
       if (response.status === 409) {
         const duplicateData = await response.json() as { error?: { duplicate?: { id: string; file_name: string } } };
         const duplicate = duplicateData.error?.duplicate;
         if (!duplicate?.id) throw new Error("A duplicate file was detected, but its existing document could not be identified.");
-        const choice = window.prompt("This exact file already exists as " + duplicate.file_name + ". Type MERGE to combine content or REPLACE to replace indexed content. Cancel to leave the library unchanged.");
+        const choice = driveFileId ? "REPLACE" : window.prompt("This exact file already exists as " + duplicate.file_name + ". Type MERGE to combine content or REPLACE to replace indexed content. Cancel to leave the library unchanged.");
         const strategy = choice?.trim().toLowerCase();
         if (strategy !== "merge" && strategy !== "replace") throw new Error("Duplicate upload cancelled. No library changes were made.");
         stage = strategy === "merge" ? "Merging duplicate document" : "Replacing duplicate document";
@@ -310,23 +311,55 @@ export default function Home() {
           body: JSON.stringify({ sections, strategy, file_name: file.name, file_size_bytes: file.size, checksum, collection })
         });
         const result = await readJson<{ chunks?: number }>(merged);
-        setMessage((strategy === "merge" ? "Merged into existing document: " : "Replaced existing document content: ") + file.name + " (" + (result.chunks || 0) + " searchable passages).");
+        passageCount = result.chunks || 0;
+        if (driveFileId) await readJson(await fetch("/api/drive/attach",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({drive_file_id:driveFileId,document_id:duplicate.id})}));
+        await Promise.all([loadDocuments(), loadCollections()]);
+        return (strategy === "merge" ? "Merged " : "Replaced ") + file.name + " (" + formatBytes(file.size) + " · " + passageCount + " searchable passages).";
       } else {
         const data = await readJson<{ document: { id: string } }>(response);
         stage = "Indexing extracted text in D1";
-        setMessage("Indexing extracted text in D1…");
+        setMessage("Indexing " + file.name + " (" + formatBytes(file.size) + ") in D1…");
         const indexed = await fetch("/api/index", {
           method: "POST", headers: { "content-type": "application/json" },
           body: JSON.stringify({ document_id: data.document.id, sections })
         });
         const result = await readJson<{ chunks?: number }>(indexed);
-        setMessage("Indexed " + file.name + " (" + result.chunks + " searchable passages).");
+        passageCount = result.chunks || 0;
+        if (driveFileId) await readJson(await fetch("/api/drive/attach",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({drive_file_id:driveFileId,document_id:data.document.id})}));
+        await Promise.all([loadDocuments(), loadCollections()]);
+        return "Indexed " + file.name + " (" + formatBytes(file.size) + " · " + passageCount + " searchable passages).";
       }
-      setFile(null); await Promise.all([loadDocuments(), loadCollections()]);
     } catch (error) {
-      setMessage(stage + " failed. " + (error instanceof Error ? error.message : "Unexpected upload or indexing error."));
       await loadDocuments().catch(() => undefined);
-    } finally { setBusy(false); setProcessingId(""); }
+      throw new Error(stage + " failed for " + file.name + ": " + (error instanceof Error ? error.message : "Unexpected upload or indexing error."));
+    }
+  }
+
+  async function upload(event: FormEvent) {
+    event.preventDefault();
+    if (!files.length || busy) return;
+    setBusy(true);
+    setProcessingId("upload");
+    const results: string[] = [];
+    const failedFiles: File[] = [];
+    try {
+      for (let index = 0; index < files.length; index++) {
+        const current = files[index];
+        setMessage("Processing file " + (index + 1) + " of " + files.length + ": " + current.name + " (" + formatBytes(current.size) + ")");
+        try {
+          results.push(await uploadOne(current));
+        } catch (error) {
+          failedFiles.push(current);
+          results.push("Failed " + current.name + " (" + formatBytes(current.size) + "): " + (error instanceof Error ? error.message : "Unexpected error."));
+        }
+      }
+      setFiles(failedFiles);
+      await Promise.all([loadDocuments(), loadCollections()]);
+      setMessage(results.join("\n"));
+    } finally {
+      setBusy(false);
+      setProcessingId("");
+    }
   }
 
   async function openDocument(doc: DocumentRow) {
@@ -434,14 +467,15 @@ export default function Home() {
         <a className="brandLink" href="/" aria-label="ContextForge home"><span className="brandMark">CF</span><span className="brandText">ContextForge</span></a>
         <button className="logoutButton" onClick={logout}><span aria-hidden="true">↗</span> Sign out</button>
       </header>
+      <GoogleDrivePanel onFile={(selected) => { setFiles((current) => [...current, selected]); setMessage("Added " + selected.name + " to the upload queue."); }} busy={busy} />
       <section className="panel addPanel">
         <form onSubmit={upload} className="uploadGrid">
           <label className="filePicker">
-            <span>{file ? file.name : "Choose a PDF, PPTX, DOCX, image, spreadsheet or text file"}</span>
-            <input type="file" accept=".pdf,.pptx,.docx,.xlsx,.xls,.csv,.txt,.md,.html,.htm,.jpg,.jpeg,.png,.webp,.gif" onChange={(event) => setFile(event.target.files?.[0] || null)} />
+            <span>{files.length ? files.length + " file(s) selected · " + formatBytes(files.reduce((sum, item) => sum + item.size, 0)) + " total · " + files.map((item) => item.name).join(", ") : "Choose one or more PDF, PPTX, DOCX, image, spreadsheet or text files"}</span>
+            <input type="file" multiple accept=".pdf,.pptx,.docx,.xlsx,.xls,.csv,.txt,.md,.html,.htm,.jpg,.jpeg,.png,.webp,.gif" onChange={(event) => setFiles(Array.from(event.target.files || []))} />
           </label>
           <select aria-label="Collection" value={collection} onChange={(event) => setCollection(event.target.value)}>{collections.map((item) => <option key={item.id} value={item.name}>{item.name}</option>)}</select>
-          <button disabled={busy || !file || !collections.length}>{busy ? "Working…" : "Extract and index"}</button>
+          <button disabled={busy || !files.length || !collections.length}>{busy ? "Processing…" : "Extract and index " + (files.length ? files.length + " file(s)" : "")}</button>
         </form>
         <p className="small muted">Maximum local file size: 25 MB; extracted text limit: 500,000 characters. The original file never leaves your device. Only extracted text, compressed page/slide images and document details are sent to the server. Extraction runs in your browser; scanned PDFs require OCR and are not indexed by this version.</p>
       </section>
@@ -470,7 +504,7 @@ export default function Home() {
               <div className="documentList">{items.map((doc) => (
                 <article className="documentRow" key={doc.id}>
                   <div className="fileIcon">▤</div>
-                  <div className="documentInfo"><button type="button" className="fileNameButton" onClick={() => openDocument(doc)}>{doc.file_name}</button><span className="muted small">{formatBytes(doc.file_size_bytes)}</span>{doc.error_message && <span className="errorText">{doc.error_message}</span>}</div>
+                  <div className="documentInfo"><button type="button" className="fileNameButton" onClick={() => openDocument(doc)}>{doc.file_name}</button><span className="muted small">{formatBytes(doc.file_size_bytes) + (doc.passage_count != null ? " · " + doc.passage_count + " searchable passages" : "")}</span>{doc.error_message && <span className="errorText">{doc.error_message}</span>}</div>
                   <div className="documentActions">{doc.status !== "indexed" && doc.status !== "processing" && <button className="miniButton" disabled={processingId === doc.id || busy} onClick={() => processDocument(doc.id)}>{processingId === doc.id ? "Indexing…" : "Index now"}</button>}<span className={"status " + doc.status}>{doc.status}</span><button type="button" className="miniButton dangerButton" disabled={processingId === doc.id} onClick={() => deleteDocument(doc.id, doc.file_name)}>{processingId === doc.id ? "Deleting…" : "Delete"}</button></div>
                 </article>
               ))}</div>
@@ -478,7 +512,7 @@ export default function Home() {
           })}
           {filtered.some((doc) => !collections.some((item) => item.name === doc.collection)) && <details className="collectionGroup" open>
             <summary><span>Other</span><span className="count">{filtered.filter((doc) => !collections.some((item) => item.name === doc.collection)).length}</span></summary>
-            <div className="documentList">{filtered.filter((doc) => !collections.some((item) => item.name === doc.collection)).map((doc) => <article className="documentRow" key={doc.id}><div className="fileIcon">▤</div><div className="documentInfo"><button type="button" className="fileNameButton" onClick={() => openDocument(doc)}>{doc.file_name}</button><span className="muted small">{formatBytes(doc.file_size_bytes)} · {doc.collection}</span></div><div className="documentActions"><span className={"status " + doc.status}>{doc.status}</span><button type="button" className="miniButton dangerButton" disabled={processingId === doc.id} onClick={() => deleteDocument(doc.id, doc.file_name)}>{processingId === doc.id ? "Deleting…" : "Delete"}</button></div></article>)}</div>
+            <div className="documentList">{filtered.filter((doc) => !collections.some((item) => item.name === doc.collection)).map((doc) => <article className="documentRow" key={doc.id}><div className="fileIcon">▤</div><div className="documentInfo"><button type="button" className="fileNameButton" onClick={() => openDocument(doc)}>{doc.file_name}</button><span className="muted small">{formatBytes(doc.file_size_bytes)} · {doc.passage_count ?? 0} searchable passages · {doc.collection}</span></div><div className="documentActions"><span className={"status " + doc.status}>{doc.status}</span><button type="button" className="miniButton dangerButton" disabled={processingId === doc.id} onClick={() => deleteDocument(doc.id, doc.file_name)}>{processingId === doc.id ? "Deleting…" : "Delete"}</button></div></article>)}</div>
           </details>}
           {filtered.length === 0 && <div className="empty">No documents found.</div>}
         </div>

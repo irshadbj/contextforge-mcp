@@ -8,6 +8,7 @@ ContextForge is a private, source-grounded study library for AI assistants. Uplo
 - Preserves page and slide locations where the source format provides them, with compressed embedded-image previews.
 - Indexes extracted passages in Cloudflare D1 using SQLite FTS5 full-text search.
 - Provides a web dashboard for uploading, organizing, and indexing materials.
+- Connects a selected-file Google Drive source, imports Google Docs/Sheets/Slides and supported files, and checks selected sources for changes manually and on a schedule.
 - Exposes the library to compatible AI assistants through an authenticated MCP endpoint.
 
 ## Cloudflare architecture
@@ -36,6 +37,10 @@ Cloudflare Free plan quotas and policies can change. Check current Workers and D
 | Legacy DOC / PPT | Convert to DOCX / PPTX first |
 
 Original files stay on each user's device and are not uploaded to the server. Extraction runs locally in the browser. Extracted passages, document details, page/slide metadata, and compressed image previews are sent to the Worker and stored in D1. Image data is stored as JPEG data URIs inside each document's extracted-content record; no object-storage service is required. Keep a separate local backup of every source file.
+
+## Google Drive source
+
+See [Google Drive integration](docs/GOOGLE_DRIVE.md) for the selected-file access model, Google Cloud setup, token security, D1 migration, and synchronization behavior. Google Drive is optional; local uploads continue to work. The integration uses the `drive.file` scope rather than full-drive read access.
 
 ## Search behavior
 
@@ -67,7 +72,7 @@ For the complete walkthrough, see the [Cloudflare deployment guide](docs/DEPLOYM
 
 1. Create a Cloudflare D1 database.
 2. Add your own D1 database ID to `apps/worker/wrangler.toml`.
-3. Configure the three Worker secrets.
+3. Configure the three required Worker secrets for the dashboard and MCP endpoint. Google Drive secrets and variables are optional.
 4. Install dependencies and apply the D1 migration.
 5. Build and deploy the Worker and dashboard.
 6. Open the dashboard and connect your MCP client to the `/mcp` endpoint.
