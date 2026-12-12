@@ -119,6 +119,8 @@ export default function Home() {
   const [processingId, setProcessingId] = useState("");
   const [diagnostics, setDiagnostics] = useState<any>(null);
   const [diagnosticsBusy, setDiagnosticsBusy] = useState(false);
+  const [previewDocument, setPreviewDocument] = useState<{ file_name: string; status: string; sections: Section[] } | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
 
   const loadCollections = useCallback(async () => {
     const response = await fetch("/api/collections", { cache: "no-store" });
@@ -210,6 +212,17 @@ export default function Home() {
     finally { setBusy(false); }
   }
 
+  async function openDocument(doc: DocumentRow) {
+    setPreviewBusy(true); setMessage("");
+    try {
+      const response = await fetch("/api/documents/" + encodeURIComponent(doc.id), { cache: "no-store" });
+      const data = await readJson<{ file_name: string; status: string; sections: Section[] }>(response);
+      setPreviewDocument(data);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not open this document.");
+    } finally { setPreviewBusy(false); }
+  }
+
   async function runDiagnostics() {
     setDiagnosticsBusy(true);
     setDiagnostics(null);
@@ -224,7 +237,7 @@ export default function Home() {
   async function logout() {
     await fetch("/api/session", { method: "DELETE" }); setAuthenticated(false); setDocuments([]);
   }
-  const filtered = documents.filter((doc) => (doc.title + " " + doc.file_name + " " + doc.collection + " " + doc.status).toLowerCase().includes(query.toLowerCase()));
+  const filtered = documents.filter((doc) => (doc.file_name + " " + doc.collection + " " + doc.status).toLowerCase().includes(query.toLowerCase()));
 
   if (authenticated === null) return <main className="shell"><div className="panel">Loading ContextForge…</div></main>;
   if (!authenticated) return (
@@ -286,7 +299,7 @@ export default function Home() {
               <div className="documentList">{items.map((doc) => (
                 <article className="documentRow" key={doc.id}>
                   <div className="fileIcon">▤</div>
-                  <div className="documentInfo"><strong>{doc.title}</strong><span className="muted small">{doc.file_name} · {formatBytes(doc.file_size_bytes)}</span>{doc.error_message && <span className="errorText">{doc.error_message}</span>}</div>
+                  <div className="documentInfo"><button className="fileNameButton" onClick={() => openDocument(doc)} disabled={previewBusy} title="Open extracted document contents">{doc.file_name}</button><span className="muted small">{formatBytes(doc.file_size_bytes)}</span>{doc.error_message && <span className="errorText">{doc.error_message}</span>}</div>
                   <div className="documentActions">{doc.status !== "indexed" && doc.status !== "processing" && <button className="miniButton" disabled={processingId === doc.id || busy} onClick={() => processDocument(doc.id)}>{processingId === doc.id ? "Indexing…" : "Index now"}</button>}<span className={"status " + doc.status}>{doc.status}</span></div>
                 </article>
               ))}</div>
@@ -294,12 +307,12 @@ export default function Home() {
           })}
           {filtered.some((doc) => !collections.some((item) => item.name === doc.collection)) && <details className="collectionGroup" open>
             <summary><span>Other</span><span className="count">{filtered.filter((doc) => !collections.some((item) => item.name === doc.collection)).length}</span></summary>
-            <div className="documentList">{filtered.filter((doc) => !collections.some((item) => item.name === doc.collection)).map((doc) => <article className="documentRow" key={doc.id}><div className="fileIcon">▤</div><div className="documentInfo"><strong>{doc.title}</strong><span className="muted small">{doc.file_name} · {formatBytes(doc.file_size_bytes)} · {doc.collection}</span></div><span className={"status " + doc.status}>{doc.status}</span></article>)}</div>
+            <div className="documentList">{filtered.filter((doc) => !collections.some((item) => item.name === doc.collection)).map((doc) => <article className="documentRow" key={doc.id}><div className="fileIcon">▤</div><div className="documentInfo"><button className="fileNameButton" onClick={() => openDocument(doc)} disabled={previewBusy} title="Open extracted document contents">{doc.file_name}</button><span className="muted small">{formatBytes(doc.file_size_bytes)} · {doc.collection}</span></div><span className={"status " + doc.status}>{doc.status}</span></article>)}</div>
           </details>}
           {filtered.length === 0 && <div className="empty">No documents found.</div>}
         </div>
       </section>
-      <footer className="footer">ContextForge MCP · Original files stay on your device; only extracted text and document details are stored in D1. Search uses D1 full-text indexing.</footer>
+      {previewDocument && <div className="previewBackdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPreviewDocument(null); }}><section className="previewDialog" role="dialog" aria-modal="true" aria-labelledby="previewTitle"><header className="previewHeader"><div><span className="previewEyebrow">DOCUMENT PREVIEW</span><h2 id="previewTitle">{previewDocument.file_name}</h2><span className={"status " + previewDocument.status}>{previewDocument.status}</span></div><button className="previewClose" onClick={() => setPreviewDocument(null)} aria-label="Close preview">×</button></header><div className="previewBody">{previewDocument.sections.length ? previewDocument.sections.map((section, index) => <article className="previewSection" key={index}><h3>{section.location || "Section " + (index + 1)}</h3><p>{section.text}</p></article>) : <p className="muted">No extracted text is available for this document yet.</p>}</div></section></div>}\n      <footer className="footer">ContextForge MCP · Original files stay on your device; only extracted text and document details are stored in D1. Search uses D1 full-text indexing.</footer>
     </main>
   );
 }
