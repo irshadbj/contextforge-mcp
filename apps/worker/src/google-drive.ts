@@ -67,11 +67,11 @@ export async function handleDriveCallback(request:Request,env:DriveEnv) {
   const tokenResponse=await fetch("https://oauth2.googleapis.com/token",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:new URLSearchParams({code,client_id:env.GOOGLE_CLIENT_ID||"",client_secret:env.GOOGLE_CLIENT_SECRET||"",redirect_uri:redirectUri(request),grant_type:"authorization_code"})});
   const tokens=await tokenResponse.json() as {access_token?:string;refresh_token?:string;expires_in?:number;scope?:string;error?:string};
   if(!tokenResponse.ok||!tokens.access_token) return new Response("Google token exchange failed: "+(tokens.error||tokenResponse.status),{status:502});
-  const previous=await connection(env);
-  const refresh=tokens.refresh_token || (previous?await decrypt(env,previous.refresh_token_cipher):"");
-  if(!refresh) return new Response("Google did not return a refresh token. Disconnect the existing app grant in your Google Account and connect again.",{status:400});
   const profileResponse=await fetch("https://www.googleapis.com/oauth2/v2/userinfo",{headers:{authorization:"Bearer "+tokens.access_token}});
   const profile=profileResponse.ok?await profileResponse.json() as {email?:string}: {};
+  const previous=await connection(env);
+  const refresh=tokens.refresh_token || (previous&&previous.google_email===profile.email?await decrypt(env,previous.refresh_token_cipher):"");
+  if(!refresh) return new Response("Google did not return a refresh token for this account. Revoke the existing ContextForge grant in your Google Account and connect again.",{status:400});
   const expiry=Date.now()+(Number(tokens.expires_in)||3600)*1000;
   await env.DB.prepare("INSERT INTO google_drive_connections(id,google_email,access_token_cipher,refresh_token_cipher,token_expires_at,granted_scopes) VALUES('primary',?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET google_email=excluded.google_email,access_token_cipher=excluded.access_token_cipher,refresh_token_cipher=excluded.refresh_token_cipher,token_expires_at=excluded.token_expires_at,granted_scopes=excluded.granted_scopes,updated_at=datetime('now')").bind(profile.email||null,await encrypt(env,tokens.access_token),await encrypt(env,refresh),expiry,tokens.scope||"https://www.googleapis.com/auth/drive.file").run();
   const start=await driveFetch(env,"changes/startPageToken").then(r=>r.json() as Promise<{startPageToken:string}>);
@@ -191,7 +191,7 @@ export async function handleDriveApi(request:Request,env:DriveEnv,path:string) {
   if(path==="/api/drive/disconnect"&&request.method==="POST") {
     const row=await connection(env);
     if(row) {
-      const token=await decrypt(env,row.access_token_cipher).catch(()=> "");
+      const token=await decrypt(env,row.refresh_token_cipher).catch(()=> "");
       if(token) await fetch("https://oauth2.googleapis.com/revoke?token="+encodeURIComponent(token),{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"}}).catch(()=>undefined);
     }
     await env.DB.prepare("UPDATE documents SET active_job_id=NULL,status='failed',error_message='Google Drive connection was disconnected.',updated_at=datetime('now') WHERE id IN (SELECT document_id FROM google_drive_sources WHERE document_id IS NOT NULL)").run();
