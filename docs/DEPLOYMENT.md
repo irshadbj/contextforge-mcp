@@ -94,7 +94,19 @@ Also add this non-secret Worker variable under **Settings → Variables and Secr
 |---|---|
 | `GOOGLE_CLOUD_PROJECT_NUMBER` | Numeric project number from Google Cloud Console → Project info. |
 
-Generate three different, long, random values. Do not reuse your Cloudflare password or another account password. Save the secrets and deploy the updated Worker if Cloudflare requests it.
+### Initial setup values and security warning
+
+For a first-time local/test deployment, use the following guidance:
+
+| Secret | Initial value guidance |
+|---|---|
+| `ADMIN_API_KEY` | Generate a unique random value for this deployment. There is no shared or safe built-in default. |
+| `DASHBOARD_PASSWORD` | The temporary example password is `admin`. It is weak and must be changed immediately to a strong, unique password before exposing the dashboard publicly. |
+| `SESSION_SECRET` | Generate a separate unique random value for this deployment. There is no shared or safe built-in default. |
+
+Do not publish real API keys or session secrets in this guide, README, source code, screenshots, or Git history. The values supplied in setup discussions are credentials, not application defaults; if they have been shared in chat or another potentially accessible place, replace them with newly generated values before relying on the deployment.
+
+Generate different values for `ADMIN_API_KEY` and `SESSION_SECRET`; do not reuse your Cloudflare password or another account password. Save the secrets and deploy the updated Worker if Cloudflare requests it.
 
 These are **runtime Worker secrets**. They belong under the Worker’s **Variables and Secrets** settings, not under Workers Builds' build-time variables.
 
