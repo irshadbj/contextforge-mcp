@@ -15,15 +15,28 @@ type DocumentRow = {
   collection: string; error_message?: string | null; created_at: string;
 };
 
-async function readJson<T = any>(response: Response): Promise<T> {
+type ApiError = { code?: string; message?: string; category?: string; retryable?: boolean; request_id?: string; action?: string };
+function describeApiError(value: unknown, status: number, requestId?: string) {
+  const detail = value && typeof value === "object" ? value as ApiError : {};
+  const message = typeof value === "string" ? value : detail.message || "The server could not complete the request.";
+  const parts = [message, detail.code ? "Code: " + detail.code : "HTTP " + status];
+  if (detail.action) parts.push("Next step: " + detail.action);
+  const id = detail.request_id || requestId;
+  if (id) parts.push("Request ID: " + id);
+  return parts.join("\n");
+}
+async function readJson<T = any>(response: Response, allowError = false): Promise<T> {
+  const requestId = response.headers.get("x-request-id") || undefined;
   const contentType = response.headers.get("content-type") || "";
   if (!contentType.toLowerCase().includes("application/json")) {
     const detail = response.status === 1101
       ? "Cloudflare reports that the Worker threw an exception."
-      : "The request reached a route that returned a web page instead of API data.";
-    throw new Error(detail + " (HTTP " + response.status + "). Confirm that the latest ContextForge Worker is deployed to the contextforge-mcp service, then check Workers Logs.");
+      : "The server returned a web page instead of the expected JSON API response.";
+    throw new Error(detail + " (HTTP " + response.status + "). Check that the latest Worker is deployed and inspect Cloudflare Workers Logs." + (requestId ? "\nRequest ID: " + requestId : ""));
   }
-  return response.json() as Promise<T>;
+  const data = await response.json() as T & { error?: string | ApiError };
+  if (!response.ok && !allowError) throw new Error(describeApiError(data.error, response.status, requestId));
+  return data;
 }
 function formatBytes(bytes: number) {
   if (bytes < 1024) return bytes + " B";
@@ -100,11 +113,12 @@ export default function Home() {
   const [message, setMessage] = useState("");
   const [query, setQuery] = useState("");
   const [processingId, setProcessingId] = useState("");
+  const [diagnostics, setDiagnostics] = useState<any>(null);
+  const [diagnosticsBusy, setDiagnosticsBusy] = useState(false);
 
   const loadDocuments = useCallback(async () => {
     const response = await fetch("/api/documents", { cache: "no-store" });
     if (response.status === 401) { setAuthenticated(false); return; }
-    if (!response.ok) throw new Error(await response.text());
     setDocuments(await readJson<DocumentRow[]>(response));
   }, []);
 
@@ -115,15 +129,14 @@ export default function Home() {
         try { await loadDocuments(); }
         catch (error) { setMessage(error instanceof Error ? error.message : "Could not load documents."); }
       }
-    }).catch(() => setAuthenticated(false));
+    }).catch((error) => { setMessage(error instanceof Error ? "Session check failed. " + error.message : "Session check failed."); setAuthenticated(false); });
   }, [loadDocuments]);
 
   async function login(event: FormEvent) {
     event.preventDefault(); setBusy(true); setMessage("");
     try {
       const response = await fetch("/api/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password }) });
-      const data = await readJson<{ error?: string; authenticated?: boolean }>(response);
-      if (!response.ok) throw new Error(data.error || "Login failed.");
+      await readJson<{ authenticated?: boolean }>(response);
       setAuthenticated(true); setPassword(""); await loadDocuments();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Login failed."); }
     finally { setBusy(false); }
@@ -133,29 +146,30 @@ export default function Home() {
     event.preventDefault();
     if (!file) return;
     if (file.size > 25 * 1024 * 1024) { setMessage("Maximum upload size is 25 MB."); return; }
+    let stage = "Local file extraction";
     setBusy(true); setProcessingId("upload"); setMessage("Extracting text locally in your browser…");
     try {
       const sections = await extractSections(file);
       const total = sections.reduce((sum, section) => sum + section.text.length, 0);
       if (!sections.length || total > 500_000) throw new Error("No selectable text was found, or extracted text exceeds the 500,000-character indexing limit. Scanned PDFs require OCR.");
+      stage = "Saving document details to D1";
       setMessage("Saving document details; the original file stays on your device…");
       const response = await fetch("/api/upload", {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ file_name: file.name, file_size_bytes: file.size, collection })
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Upload failed.");
+      const data = await readJson<{ document: { id: string } }>(response);
+      stage = "Indexing extracted text in D1";
       setMessage("Indexing extracted text in D1…");
       const indexed = await fetch("/api/index", {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ document_id: data.document.id, sections })
       });
-      const result = await readJson<{ error?: string; chunks?: number }>(indexed);
-      if (!indexed.ok) throw new Error(result.error || "The document details were saved, but indexing failed.");
+      const result = await readJson<{ chunks?: number }>(indexed);
       setMessage("Indexed " + file.name + " (" + result.chunks + " searchable passages).");
       setFile(null); await loadDocuments();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Upload or indexing failed.");
+      setMessage(stage + " failed. " + (error instanceof Error ? error.message : "Unexpected upload or indexing error."));
       await loadDocuments().catch(() => undefined);
     } finally { setBusy(false); setProcessingId(""); }
   }
@@ -164,13 +178,23 @@ export default function Home() {
     setProcessingId(documentId); setMessage("");
     try {
       const response = await fetch("/api/process", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ document_id: documentId }) });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Indexing failed.");
+      await readJson(response);
       setMessage("Document re-indexed successfully."); await loadDocuments();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Indexing failed.");
       await loadDocuments().catch(() => undefined);
     } finally { setProcessingId(""); }
+  }
+
+  async function runDiagnostics() {
+    setDiagnosticsBusy(true);
+    setDiagnostics(null);
+    try {
+      const response = await fetch("/api/diagnostics", { cache: "no-store" });
+      setDiagnostics(await readJson<any>(response, true));
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Diagnostics could not be completed.");
+    } finally { setDiagnosticsBusy(false); }
   }
 
   async function logout() {
@@ -220,7 +244,8 @@ export default function Home() {
       </section>
       {message && <section className="notice" aria-live="polite"><strong>Upload &amp; indexing status</strong><p>{message}</p></section>}
       <section className="librarySection">
-        <div className="sectionHead"><div><p className="eyebrow">LIBRARY</p><h2>Study documents <span className="count">{documents.length}</span></h2></div><button className="secondary" onClick={() => loadDocuments().catch((error) => setMessage(error.message))}>Refresh</button></div>
+        <div className="sectionHead"><div><p className="eyebrow">LIBRARY</p><h2>Study documents <span className="count">{documents.length}</span></h2></div><div className="toolbar"><button className="secondary" onClick={() => loadDocuments().catch((error) => setMessage(error.message))}>Refresh</button><button className="secondary" disabled={diagnosticsBusy} onClick={runDiagnostics}>{diagnosticsBusy ? "Checking…" : "Run diagnostics"}</button></div></div>
+        {diagnostics && <section className={"diagnostics " + (diagnostics.status === "ok" ? "healthy" : "degraded")} aria-live="polite"><strong>System diagnostics: {diagnostics.status || "error"}</strong><p>{diagnostics.action || "Diagnostic check completed."}</p>{diagnostics.missing_tables?.length > 0 && <p>Missing tables: {diagnostics.missing_tables.join(", ")}</p>}{diagnostics.present_tables && <p>Detected tables: {diagnostics.present_tables.join(", ")}</p>}{diagnostics.request_id && <p>Request ID: {diagnostics.request_id}</p>}</section>}
         <input className="searchInput" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter by title, collection or status…" />
         <div className="documentList">
           {filtered.length === 0 && <div className="empty">No documents found. Upload your first study material above.</div>}

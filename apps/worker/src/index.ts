@@ -16,6 +16,70 @@ const allowed = new Set(["pdf","pptx","docx","txt","md","html","htm","csv","xls"
 const mime: Record<string,string> = { pdf:"application/pdf", pptx:"application/vnd.openxmlformats-officedocument.presentationml.presentation", docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document", xls:"application/vnd.ms-excel", xlsx:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", csv:"text/csv", txt:"text/plain", md:"text/markdown", html:"text/html", htm:"text/html" };
 const json = (data: unknown, status=200) => Response.json(data, { status });
 const clean = (s:string) => s.replace(/\r/g,"").replace(/[\t ]+\n/g,"\n").replace(/\n{3,}/g,"\n\n").trim();
+
+type ErrorPayload = { code:string; message:string; category:string; retryable:boolean; request_id:string; action:string };
+function describeError(error:unknown,requestId:string):{status:number;payload:ErrorPayload} {
+  const raw=error instanceof Error?error.message:String(error);
+  const lower=raw.toLowerCase();
+  let code="INTERNAL_ERROR",category="internal",status=500,retryable=false;
+  let message="ContextForge could not complete this request.";
+  let action="Retry the operation. If it happens again, share the request ID with the administrator.";
+  if(lower.includes("no such table:")) {
+    const table=raw.match(/no such table:\s*([\w]+)/i)?.[1]||"required";
+    code="DATABASE_SCHEMA_MISSING_TABLE";category="database";status=503;
+    message="The connected D1 database is missing the '"+table+"' table.";
+    action="Apply the repository D1 migrations to the database bound to this Worker (binding name DB), then retry.";
+  } else if(lower.includes("no such column:")) {
+    const column=raw.match(/no such column:\s*([\w.]+)/i)?.[1]||"required";
+    code="DATABASE_SCHEMA_MISSING_COLUMN";category="database";status=503;
+    message="The D1 database schema is missing the '"+column+"' column.";
+    action="Bring the D1 schema up to date by applying the pending migrations.";
+  } else if(lower.includes("no such module")||lower.includes("no such tokenizer")||lower.includes("no such function")) {
+    code="DATABASE_FEATURE_UNAVAILABLE";category="database";status=503;
+    message="A required SQLite/D1 database feature is unavailable.";
+    action="Check the D1 database configuration and migration compatibility.";
+  } else if(lower.includes("database")&&lower.includes("not configured")||lower.includes("cannot read properties of undefined")&&lower.includes("prepare")) {
+    code="DATABASE_BINDING_UNAVAILABLE";category="configuration";status=503;
+    message="The Worker cannot access its D1 database binding.";
+    action="In Worker Settings → Bindings, add the D1 database as the variable DB and select contextforge-db.";
+  } else if(lower.includes("too many sql variables")) {
+    code="DATABASE_QUERY_LIMIT_EXCEEDED";category="database";status=413;
+    message="This operation exceeded the database query-size limit.";
+    action="Reduce the size of the document or split the indexing operation into smaller batches.";
+  } else if(lower.includes("fts5: syntax error")||lower.includes("malformed match expression")) {
+    code="SEARCH_QUERY_INVALID";category="validation";status=400;
+    message="The search expression could not be interpreted by the full-text search engine.";
+    action="Simplify the search terms and remove special search operators.";
+  } else if(lower.includes("constraint failed")||lower.includes("unique constraint")) {
+    code="DATABASE_CONSTRAINT_ERROR";category="database";status=409;
+    message="The database rejected this change because it conflicts with an existing record or data constraint.";
+    action="Check the document and collection data, then retry. If it persists, share the request ID.";
+  } else if(lower.includes("document not found")) {
+    code="DOCUMENT_NOT_FOUND";category="not_found";status=404;
+    message="The requested document does not exist in the connected library.";
+    action="Refresh the library and select an existing document.";
+  } else if(lower.includes("no saved extracted text")||lower.includes("older format")) {
+    code="DOCUMENT_TEXT_UNAVAILABLE";category="validation";status=422;
+    message=raw;
+    action="Re-upload the original document and run extraction again.";
+  } else if(lower.includes("exceeds the 500,000")||lower.includes("no valid extracted")||lower.includes("no usable text")) {
+    code="INVALID_EXTRACTED_CONTENT";category="validation";status=422;
+    message=raw;
+    action="Check that the file contains selectable text and stays within the indexing limit.";
+  } else if(lower.includes("unauthorized")||lower.includes("authentication required")) {
+    code="AUTHENTICATION_REQUIRED";category="authentication";status=401;
+    message="Your session has expired or is not valid.";
+    action="Sign in again, then repeat the operation.";
+  }
+  return {status,payload:{code,message,category,retryable,request_id:requestId,action}};
+}
+function errorResponse(message:string,status:number,requestId:string,code="REQUEST_INVALID",action="Review the request and try again.") {
+  return json({error:{code,message,category:status>=500?"server":"validation",retryable:false,request_id:requestId,action}},status);
+}
+function logFailure(error:unknown,request:Request,requestId:string,code:string) {
+  const err=error instanceof Error?error:new Error(String(error));
+  console.error(JSON.stringify({level:"error",event:"request_failed",service:"contextforge-mcp",request_id:requestId,method:request.method,path:new URL(request.url).pathname,code,error_name:err.name,error_message:err.message,stack:err.stack}));
+}
 function bearer(request:Request, env:Env) { return Boolean(env.ADMIN_API_KEY) && request.headers.get("authorization")?.replace(/^Bearer\s+/i,"") === env.ADMIN_API_KEY; }
 async function sign(value:string, secret:string) {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), {name:"HMAC",hash:"SHA-256"}, false, ["sign"]);
@@ -103,11 +167,16 @@ async function indexSections(env:Env,id:string,sections:Section[]) {
     }
     return {document_id:id,status:"indexed",sections:normalized.length,chunks:chunks.length,extracted_characters:total};
   } catch(error) {
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM knowledge_chunks_fts WHERE document_id=? AND job_id=?").bind(id,job),
-      env.DB.prepare("DELETE FROM knowledge_chunks WHERE document_id=? AND job_id=?").bind(id,job),
-      env.DB.prepare("UPDATE documents SET status=CASE WHEN active_job_id IS NULL THEN 'failed' ELSE 'indexed' END,error_message=?,updated_at=datetime('now') WHERE id=?").bind(error instanceof Error?error.message.slice(0,1500):"Indexing failed.",id)
-    ]);
+    try {
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM knowledge_chunks_fts WHERE document_id=? AND job_id=?").bind(id,job),
+        env.DB.prepare("DELETE FROM knowledge_chunks WHERE document_id=? AND job_id=?").bind(id,job),
+        env.DB.prepare("UPDATE documents SET status=CASE WHEN active_job_id IS NULL THEN 'failed' ELSE 'indexed' END,error_message=?,updated_at=datetime('now') WHERE id=?").bind(error instanceof Error?error.message.slice(0,1500):"Indexing failed.",id)
+      ]);
+    } catch(cleanupError) {
+      const cleanup=cleanupError instanceof Error?cleanupError:new Error(String(cleanupError));
+      console.error(JSON.stringify({level:"error",event:"index_cleanup_failed",document_id:id,error_name:cleanup.name,error_message:cleanup.message,stack:cleanup.stack}));
+    }
     throw error;
   }
 }
@@ -160,17 +229,17 @@ function createMcpServer(env:Env) {
   });
   return server;
 }
-async function upload(request:Request,env:Env) {
-  if(!await session(request,env)) return json({error:"Authentication required."},401);
+async function upload(request:Request,env:Env,requestId:string) {
+  if(!await session(request,env)) return errorResponse("Your session has expired or is not valid.",401,requestId,"AUTHENTICATION_REQUIRED","Sign in again, then repeat the operation.");
   const body=await request.json().catch(()=>null) as {file_name?:string;file_size_bytes?:number;collection?:string}|null;
-  if(!body||typeof body.file_name!=="string"||!body.file_name.trim()) return json({error:"A file name is required."},400);
+  if(!body||typeof body.file_name!=="string"||!body.file_name.trim()) return errorResponse("A file name is required.",400,requestId,"FILE_NAME_REQUIRED","Choose a supported file and try again.");
   const fileName=body.file_name.trim().slice(0,180);
-  if(fileName.includes("/")||fileName.includes(String.fromCharCode(92))||fileName==="."||fileName==="..") return json({error:"Invalid file name."},400);
+  if(fileName.includes("/")||fileName.includes(String.fromCharCode(92))||fileName==="."||fileName==="..") return errorResponse("The supplied file name is invalid.",400,requestId,"INVALID_FILE_NAME","Rename the file without path separators and retry.");
   const fileSize=Number(body.file_size_bytes);
   const max=(Number(env.MAX_UPLOAD_MB)||25)*1024*1024;
-  if(!Number.isSafeInteger(fileSize)||fileSize<1||fileSize>max) return json({error:"File exceeds the 25 MB upload limit."},413);
+  if(!Number.isSafeInteger(fileSize)||fileSize<1||fileSize>max) return errorResponse("The file size is invalid or exceeds the configured upload limit.",413,requestId,"FILE_SIZE_LIMIT_EXCEEDED","Choose a file smaller than the configured maximum upload size.");
   const ext=fileName.split(".").pop()?.toLowerCase()||"";
-  if(!allowed.has(ext)) return json({error:"Unsupported file type. Use PDF, PPTX, DOCX, XLSX, XLS, CSV, TXT, Markdown, or HTML."},415);
+  if(!allowed.has(ext)) return errorResponse("Unsupported file type. Use PDF, PPTX, DOCX, XLSX, XLS, CSV, TXT, Markdown, or HTML.",415,requestId,"UNSUPPORTED_FILE_TYPE","Convert the file to one of the supported formats.");
   const id=crypto.randomUUID();
   const collection=String(body.collection||"Unsorted").slice(0,100);
   await env.DB.prepare("INSERT OR IGNORE INTO collections(id,name) VALUES(?,?)").bind(crypto.randomUUID(),collection).run();
@@ -178,45 +247,63 @@ async function upload(request:Request,env:Env) {
   const document=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,created_at FROM documents WHERE id=?").bind(id).first();
   return json({document,message:"Document details saved. The original file stayed in your browser; only extracted text will be sent to ContextForge."},201);
 }
-async function api(request:Request,env:Env,path:string) {
+async function api(request:Request,env:Env,path:string,requestId:string) {
   if(path==="/api/session"&&request.method==="GET") return json({authenticated:await session(request,env)});
   if(path==="/api/session"&&request.method==="POST") {
     const body=await request.json().catch(()=>null) as {password?:string}|null;
-    if(!body||typeof body.password!=="string"||!env.DASHBOARD_PASSWORD||body.password!==env.DASHBOARD_PASSWORD) return json({error:"Incorrect password or dashboard password is not configured."},401);
+    if(!body||typeof body.password!=="string"||!env.DASHBOARD_PASSWORD||body.password!==env.DASHBOARD_PASSWORD) return errorResponse("The password is incorrect or dashboard authentication is not configured.",401,requestId,"LOGIN_FAILED","Verify the dashboard password secret in Worker settings.");
     const expiry=String(Date.now()+7*24*60*60*1000);
     return new Response(JSON.stringify({authenticated:true}),{headers:{"content-type":"application/json","set-cookie":sessionCookie(expiry+"."+await sign(expiry,env.SESSION_SECRET),604800)}});
   }
   if(path==="/api/session"&&request.method==="DELETE") return new Response(JSON.stringify({authenticated:false}),{headers:{"content-type":"application/json","set-cookie":sessionCookie("",0)}});
-  if(!await session(request,env)) return json({error:"Authentication required."},401);
+  if(!await session(request,env)) return errorResponse("Your session has expired or is not valid.",401,requestId,"AUTHENTICATION_REQUIRED","Sign in again, then repeat the operation.");
+  if(path==="/api/diagnostics"&&request.method==="GET") {
+    const required=["collections","documents","knowledge_chunks","knowledge_chunks_fts","ingestion_jobs"];
+    const rows=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','view') ORDER BY name").all<{name:string}>();
+    const present=(rows.results||[]).map(row=>row.name);
+    const missing=required.filter(name=>!present.includes(name));
+    return json({status:missing.length?"degraded":"ok",service:"ContextForge MCP",database_binding:"DB",database_accessible:true,required_tables:required,present_tables:present,missing_tables:missing,migration_file:"apps/worker/migrations/0001_initial.sql",action:missing.length?"Apply pending D1 migrations to the database bound as DB.":"No missing required tables detected.",request_id:requestId},missing.length?503:200);
+  }
   if(path==="/api/documents"&&request.method==="GET") {
     const rows=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,error_message,created_at FROM documents ORDER BY created_at DESC LIMIT 100").all();
     return json(rows.results||[]);
   }
-  if(path==="/api/upload"&&request.method==="POST") return upload(request,env);
+  if(path==="/api/upload"&&request.method==="POST") return upload(request,env,requestId);
   if(path==="/api/index"&&request.method==="POST") {
     const body=await request.json().catch(()=>null) as {document_id?:string;sections?:Section[]}|null;
-    if(!body?.document_id||!/^[0-9a-f-]{36}$/i.test(body.document_id)) return json({error:"A valid document_id UUID is required."},400);
-    try { return json(await indexSections(env,body.document_id,body.sections||[])); }
-    catch(error) { return json({error:error instanceof Error?error.message:"Indexing failed."},400); }
+    if(!body?.document_id||!/^[0-9a-f-]{36}$/i.test(body.document_id)) return errorResponse("A valid document_id UUID is required.",400,requestId,"INVALID_DOCUMENT_ID","Refresh the library and select a valid document.");
+    return json(await indexSections(env,body.document_id,body.sections||[]));
   }
   if(path==="/api/process"&&request.method==="POST") {
     const body=await request.json().catch(()=>null) as {document_id?:string}|null;
-    if(!body?.document_id||!/^[0-9a-f-]{36}$/i.test(body.document_id)) return json({error:"A valid document_id UUID is required."},400);
-    try { return json(await reindexStoredDocument(env,body.document_id)); }
-    catch(error) { return json({error:error instanceof Error?error.message:"Indexing failed."},400); }
+    if(!body?.document_id||!/^[0-9a-f-]{36}$/i.test(body.document_id)) return errorResponse("A valid document_id UUID is required.",400,requestId,"INVALID_DOCUMENT_ID","Refresh the library and select a valid document.");
+    return json(await reindexStoredDocument(env,body.document_id));
   }
-  return json({error:"Not found"},404);
+  return errorResponse("The requested API route or HTTP method does not exist.",404,requestId,"API_ROUTE_NOT_FOUND","Check the API path and HTTP method.");
 }
 export default {
   async fetch(request:Request,env:Env):Promise<Response>{
-    const url=new URL(request.url);
-    if(request.method==="GET"&&url.pathname==="/health") return json({status:"ok",service:"ContextForge MCP",version:"1.0.0",platform:"cloudflare",search:"D1 FTS5"});
-    if(url.pathname==="/mcp") {
-      if(!["POST","GET","DELETE"].includes(request.method)) return json({error:"Method not allowed"},405);
-      if(!bearer(request,env)) return json({error:"Unauthorized"},401);
-      return createMcpHandler(()=>createMcpServer(env)).fetch(request);
+    const requestId=crypto.randomUUID();
+    const startedAt=Date.now();
+    let response:Response;
+    try {
+      const url=new URL(request.url);
+      if(request.method==="GET"&&url.pathname==="/health") response=json({status:"ok",service:"ContextForge MCP",version:"1.1.0",platform:"cloudflare",search:"D1 FTS5",request_id:requestId});
+      else if(url.pathname==="/mcp") {
+        if(!["POST","GET","DELETE"].includes(request.method)) response=json({error:{code:"METHOD_NOT_ALLOWED",message:"This HTTP method is not supported for the MCP endpoint.",category:"request",retryable:false,request_id:requestId,action:"Use POST, GET, or DELETE."}},405);
+        else if(!bearer(request,env)) response=json({error:{code:"AUTHENTICATION_REQUIRED",message:"A valid MCP bearer token is required.",category:"authentication",retryable:false,request_id:requestId,action:"Check the MCP client's Authorization Bearer configuration."}},401);
+        else response=await createMcpHandler(()=>createMcpServer(env)).fetch(request);
+      } else if(url.pathname.startsWith("/api/")) response=await api(request,env,url.pathname,requestId);
+      else response=await env.ASSETS.fetch(request);
+    } catch(error) {
+      const mapped=describeError(error,requestId);
+      logFailure(error,request,requestId,mapped.payload.code);
+      response=json({error:mapped.payload},mapped.status);
     }
-    if(url.pathname.startsWith("/api/")) return api(request,env,url.pathname);
-    return env.ASSETS.fetch(request);
+    console.log(JSON.stringify({level:response.status>=500?"error":"info",event:"request_complete",service:"contextforge-mcp",request_id:requestId,method:request.method,path:new URL(request.url).pathname,status:response.status,duration_ms:Date.now()-startedAt}));
+    const headers=new Headers(response.headers);
+    headers.set("x-request-id",requestId);
+    headers.set("x-content-type-options","nosniff");
+    return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
   }
 };
