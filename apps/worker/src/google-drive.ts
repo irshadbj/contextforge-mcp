@@ -2,7 +2,8 @@ type DriveEnv = {
   DB: D1Database;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
-  GOOGLE_API_KEY?: string;\n  GOOGLE_CLOUD_PROJECT_NUMBER?: string;
+  GOOGLE_API_KEY?: string;
+  GOOGLE_CLOUD_PROJECT_NUMBER?: string;
   GOOGLE_TOKEN_ENCRYPTION_KEY?: string;
 };
 type Connection = { access_token_cipher:string; refresh_token_cipher:string; token_expires_at:number; granted_scopes:string; google_email:string|null };
@@ -92,8 +93,8 @@ export async function handleDriveApi(request:Request,env:DriveEnv,path:string) {
     return json({connected:Boolean(row),google_email:row?.google_email||null,scopes:row?.granted_scopes||null,source_count:sources?.total||0,stale_count:sources?.stale||0,missing_count:sources?.missing||0});
   }
   if(path==="/api/drive/picker-config"&&request.method==="GET") {
-    if(!env.GOOGLE_API_KEY||!env.GOOGLE_CLIENT_ID) return json({error:"Google Picker is not configured."},503);
-    return json({api_key:env.GOOGLE_API_KEY,app_id:env.GOOGLE_CLIENT_ID.split("-")[0]});
+    if(!env.GOOGLE_API_KEY||!env.GOOGLE_CLOUD_PROJECT_NUMBER) return json({error:"Google Picker API key or Cloud project number is not configured."},503);
+    return json({api_key:env.GOOGLE_API_KEY,app_id:env.GOOGLE_CLOUD_PROJECT_NUMBER});
   }
   if(path==="/api/drive/picker-token"&&request.method==="GET") return json({access_token:await accessToken(env)});
   if(path==="/api/drive/sources"&&request.method==="GET") {
