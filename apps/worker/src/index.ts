@@ -234,7 +234,7 @@ async function deleteCollection(env:Env,id:string) {
   await env.DB.prepare("DELETE FROM collections WHERE id=?").bind(id).run();
   return {deleted:true,collection_id:id,name:row.name,documents_moved_to_unsorted:moved.meta.changes||0};
 }
-function createMcpServer(env:Env) {
+function createMcpServer(env:Env,writable=false) {
   const server = new McpServer({name:env.APP_NAME||"ContextForge MCP",version:"1.0.0"});
   server.registerTool("search_knowledge",{description:"Search study materials using D1 full-text keyword search. Returns relevant passages with document and page/slide citations.",inputSchema:z.object({query:z.string().min(2).max(1000),limit:z.number().int().min(1).max(20).optional()})},async({query,limit})=>({content:[{type:"text",text:JSON.stringify({query,search_type:"full_text_keyword",results:await search(env,query,limit??8)},null,2)}]}));
   server.registerTool("list_knowledge_documents",{description:"List uploaded study documents and indexing status.",inputSchema:z.object({collection:z.string().optional(),limit:z.number().int().min(1).max(100).optional()})},async({collection,limit})=>{
@@ -254,6 +254,7 @@ function createMcpServer(env:Env) {
     const rows=await env.DB.prepare("SELECT id,name,description,created_at FROM collections ORDER BY name").all();
     return {content:[{type:"text",text:JSON.stringify(rows.results||[],null,2)}]};
   });
+  if(writable) {
   server.registerTool("create_collection",{description:"Create a study-material collection.",inputSchema:z.object({name:z.string().trim().min(1).max(100),description:z.string().max(500).optional()})},async({name,description})=>{
     const id=crypto.randomUUID();
     try { await env.DB.prepare("INSERT INTO collections(id,name,description) VALUES(?,?,?)").bind(id,name,description||null).run(); }
@@ -301,6 +302,7 @@ function createMcpServer(env:Env) {
     try { const result=await reindexStoredDocument(env,document_id); return {content:[{type:"text",text:JSON.stringify(result)}]}; }
     catch(error) { return {isError:true,content:[{type:"text",text:error instanceof Error?error.message:"Indexing failed."}]}; }
   });
+  }
   return server;
 }
 async function upload(request:Request,env:Env,requestId:string) {
@@ -432,8 +434,12 @@ export default {
       if(request.method==="GET"&&url.pathname==="/health") response=json({status:"ok",service:"ContextForge MCP",version:"1.1.0",platform:"cloudflare",search:"D1 FTS5",request_id:requestId});
       else if(url.pathname==="/mcp") {
         if(!["POST","GET","DELETE"].includes(request.method)) response=json({error:{code:"METHOD_NOT_ALLOWED",message:"This HTTP method is not supported for the MCP endpoint.",category:"request",retryable:false,request_id:requestId,action:"Use POST, GET, or DELETE."}},405);
-        else if(!bearer(request,env)&&!await validateOAuthBearer(request,env)) response=new Response(JSON.stringify({error:{code:"AUTHENTICATION_REQUIRED",message:"A valid bearer token is required.",category:"authentication",retryable:false,request_id:requestId,action:"Complete OAuth authorization or configure the legacy API key."}}),{status:401,headers:{"content-type":"application/json","www-authenticate":'Bearer resource_metadata="'+url.origin+'/.well-known/oauth-protected-resource/mcp"'}});
-        else response=await createMcpHandler(()=>createMcpServer(env)).fetch(request);
+        else {
+          const admin=bearer(request,env);
+          const scope=admin?"contextforge.read contextforge.write":await validateOAuthBearer(request,env);
+          if(!scope) response=new Response(JSON.stringify({error:{code:"AUTHENTICATION_REQUIRED",message:"A valid bearer token is required.",category:"authentication",retryable:false,request_id:requestId,action:"Complete OAuth authorization or configure the legacy API key."}}),{status:401,headers:{"content-type":"application/json","www-authenticate":'Bearer resource_metadata="'+url.origin+'/.well-known/oauth-protected-resource/mcp"'}});
+          else response=await createMcpHandler(()=>createMcpServer(env,admin||scope.includes("contextforge.write"))).fetch(request);
+        }
       } else if(isOAuthPath(url.pathname)) response=await handleOAuth(request,env,url.pathname);
       else if(url.pathname.startsWith("/api/")) response=await api(request,env,url.pathname,requestId);
       else response=await env.ASSETS.fetch(request);
