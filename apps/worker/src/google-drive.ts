@@ -208,24 +208,24 @@ export async function scheduledDriveSync(env:DriveEnv) {
   if(!row) return;
   const state=await env.DB.prepare("SELECT start_page_token FROM google_drive_sync_state WHERE id='primary'").first<{start_page_token:string|null}>();
   if(!state?.start_page_token) return;
-  // Cron performs change detection only. Re-extraction is deliberately surfaced in the dashboard
-  // so the existing browser parser can handle PDF/PPTX/DOCX/XLSX and embedded images consistently.
-  const url=new URL("https://www.googleapis.com/drive/v3/changes");
-  url.searchParams.set("pageToken",state.start_page_token);
-  url.searchParams.set("pageSize","100");
-  url.searchParams.set("fields","nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,mimeType,modifiedTime,version,md5Checksum,trashed))");
-  const response=await driveFetch(env,url.pathname.replace("/drive/v3/","")+url.search);
-  const data=await response.json() as any;
-  for(const change of data.changes||[]) {
-    const source=await env.DB.prepare("SELECT id,document_id FROM google_drive_sources WHERE drive_file_id=?").bind(change.fileId).first<{id:string;document_id:string|null}>();
-    if(!source) continue;
-    if(change.removed||change.file?.trashed) {
-      await env.DB.prepare("UPDATE google_drive_sources SET sync_status='missing',last_error='The file was deleted or access was revoked.',updated_at=datetime('now') WHERE id=?").bind(source.id).run();
-      if(source.document_id) await env.DB.prepare("UPDATE documents SET active_job_id=NULL,status='failed',error_message='The Google Drive source was deleted or access was revoked.',updated_at=datetime('now') WHERE id=?").bind(source.document_id).run();
-    } else {
-      await env.DB.prepare("UPDATE google_drive_sources SET name=?,mime_type=?,modified_time=?,revision_id=?,md5_checksum=?,sync_status='stale',updated_at=datetime('now') WHERE id=?").bind(change.file.name,change.file.mimeType,change.file.modifiedTime,change.file.version,change.file.md5Checksum,source.id).run();
-      if(source.document_id) await env.DB.prepare("UPDATE documents SET active_job_id=NULL,status='uploaded',error_message='The Google Drive source changed. Import / refresh it to update the index.',updated_at=datetime('now') WHERE id=?").bind(source.document_id).run();
+  let pageToken=state.start_page_token;
+  for(let page=0;page<10;page++) {
+    const params=new URLSearchParams({pageToken,pageSize:"100",fields:"nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,mimeType,modifiedTime,version,md5Checksum,webViewLink,trashed))"});
+    const response=await driveFetch(env,"changes?"+params.toString());
+    const data=await response.json() as any;
+    for(const change of data.changes||[]) {
+      const source=await env.DB.prepare("SELECT id,document_id FROM google_drive_sources WHERE drive_file_id=?").bind(change.fileId).first<{id:string;document_id:string|null}>();
+      if(!source) continue;
+      if(change.removed||change.file?.trashed) {
+        await env.DB.prepare("UPDATE google_drive_sources SET sync_status='missing',last_error='The file was deleted or access was revoked.',updated_at=datetime('now') WHERE id=?").bind(source.id).run();
+        if(source.document_id) await env.DB.prepare("UPDATE documents SET active_job_id=NULL,status='failed',error_message='The Google Drive source was deleted or access was revoked.',updated_at=datetime('now') WHERE id=?").bind(source.document_id).run();
+      } else {
+        await env.DB.prepare("UPDATE google_drive_sources SET name=?,mime_type=?,modified_time=?,revision_id=?,md5_checksum=?,web_view_link=?,sync_status='stale',updated_at=datetime('now') WHERE id=?").bind(change.file.name,change.file.mimeType,change.file.modifiedTime,change.file.version,change.file.md5Checksum,change.file.webViewLink,source.id).run();
+        if(source.document_id) await env.DB.prepare("UPDATE documents SET active_job_id=NULL,status='uploaded',error_message='The Google Drive source changed. Import / refresh it to update the index.',updated_at=datetime('now') WHERE id=?").bind(source.document_id).run();
+      }
     }
+    if(data.nextPageToken) { pageToken=data.nextPageToken; continue; }
+    if(data.newStartPageToken) await env.DB.prepare("UPDATE google_drive_sync_state SET start_page_token=?,last_sync_at=datetime('now'),last_error=NULL,updated_at=datetime('now') WHERE id='primary'").bind(data.newStartPageToken).run();
+    break;
   }
-  if(data.newStartPageToken) await env.DB.prepare("UPDATE google_drive_sync_state SET start_page_token=?,last_sync_at=datetime('now'),last_error=NULL,updated_at=datetime('now') WHERE id='primary'").bind(data.newStartPageToken).run();
 }
