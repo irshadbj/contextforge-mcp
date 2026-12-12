@@ -119,6 +119,10 @@ export default function Home() {
   const [processingId, setProcessingId] = useState("");
   const [diagnostics, setDiagnostics] = useState<any>(null);
   const [diagnosticsBusy, setDiagnosticsBusy] = useState(false);
+  const [previewDocument, setPreviewDocument] = useState<DocumentRow | null>(null);
+  const [previewSections, setPreviewSections] = useState<Section[]>([]);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewError, setPreviewError] = useState("");
 
   const loadCollections = useCallback(async () => {
     const response = await fetch("/api/collections", { cache: "no-store" });
@@ -181,6 +185,17 @@ export default function Home() {
       setMessage(stage + " failed. " + (error instanceof Error ? error.message : "Unexpected upload or indexing error."));
       await loadDocuments().catch(() => undefined);
     } finally { setBusy(false); setProcessingId(""); }
+  }
+
+  async function openDocument(doc: DocumentRow) {
+    setPreviewDocument(doc); setPreviewSections([]); setPreviewError(""); setPreviewBusy(true);
+    try {
+      const response = await fetch("/api/documents/" + encodeURIComponent(doc.id) + "/content", { cache: "no-store" });
+      const data = await readJson<{ sections: Section[] }>(response);
+      setPreviewSections(data.sections || []);
+    } catch (error) {
+      setPreviewError(error instanceof Error ? error.message : "Could not load the document preview.");
+    } finally { setPreviewBusy(false); }
   }
 
   async function processDocument(documentId: string) {
@@ -247,8 +262,8 @@ export default function Home() {
   return (
     <main className="shell">
       <header className="topbar">
-        <div className="brand">◈ ContextForge</div>
-        <button className="secondary logoutButton" onClick={logout}>Logout</button>
+        <a className="brandLink" href="/" aria-label="ContextForge home"><span className="brandMark">CF</span><span className="brandText">ContextForge</span></a>
+        <button className="logoutButton" onClick={logout}><span aria-hidden="true">↗</span> Sign out</button>
       </header>
       <section className="panel addPanel">
         <form onSubmit={upload} className="uploadGrid">
@@ -286,7 +301,7 @@ export default function Home() {
               <div className="documentList">{items.map((doc) => (
                 <article className="documentRow" key={doc.id}>
                   <div className="fileIcon">▤</div>
-                  <div className="documentInfo"><strong>{doc.title}</strong><span className="muted small">{doc.file_name} · {formatBytes(doc.file_size_bytes)}</span>{doc.error_message && <span className="errorText">{doc.error_message}</span>}</div>
+                  <div className="documentInfo"><button type="button" className="fileNameButton" onClick={() => openDocument(doc)}>{doc.file_name}</button><span className="muted small">{formatBytes(doc.file_size_bytes)}</span>{doc.error_message && <span className="errorText">{doc.error_message}</span>}</div>
                   <div className="documentActions">{doc.status !== "indexed" && doc.status !== "processing" && <button className="miniButton" disabled={processingId === doc.id || busy} onClick={() => processDocument(doc.id)}>{processingId === doc.id ? "Indexing…" : "Index now"}</button>}<span className={"status " + doc.status}>{doc.status}</span></div>
                 </article>
               ))}</div>
@@ -294,12 +309,13 @@ export default function Home() {
           })}
           {filtered.some((doc) => !collections.some((item) => item.name === doc.collection)) && <details className="collectionGroup" open>
             <summary><span>Other</span><span className="count">{filtered.filter((doc) => !collections.some((item) => item.name === doc.collection)).length}</span></summary>
-            <div className="documentList">{filtered.filter((doc) => !collections.some((item) => item.name === doc.collection)).map((doc) => <article className="documentRow" key={doc.id}><div className="fileIcon">▤</div><div className="documentInfo"><strong>{doc.title}</strong><span className="muted small">{doc.file_name} · {formatBytes(doc.file_size_bytes)} · {doc.collection}</span></div><span className={"status " + doc.status}>{doc.status}</span></article>)}</div>
+            <div className="documentList">{filtered.filter((doc) => !collections.some((item) => item.name === doc.collection)).map((doc) => <article className="documentRow" key={doc.id}><div className="fileIcon">▤</div><div className="documentInfo"><button type="button" className="fileNameButton" onClick={() => openDocument(doc)}>{doc.file_name}</button><span className="muted small">{formatBytes(doc.file_size_bytes)} · {doc.collection}</span></div><span className={"status " + doc.status}>{doc.status}</span></article>)}</div>
           </details>}
           {filtered.length === 0 && <div className="empty">No documents found.</div>}
         </div>
       </section>
-      <footer className="footer">ContextForge MCP · Original files stay on your device; only extracted text and document details are stored in D1. Search uses D1 full-text indexing.</footer>
+      {previewDocument && <div className="previewBackdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPreviewDocument(null); }}><section className="previewDialog" role="dialog" aria-modal="true" aria-label={"Preview " + previewDocument.file_name}><header className="previewHeader"><div className="previewHeading"><span className="previewKicker">DOCUMENT PREVIEW</span><h2>{previewDocument.file_name}</h2><span className="muted small">{previewDocument.collection} · {formatBytes(previewDocument.file_size_bytes)}</span></div><button type="button" className="previewClose" onClick={() => setPreviewDocument(null)} aria-label="Close preview">×</button></header><div className="previewBody">{previewBusy ? <div className="empty">Loading document content…</div> : previewError ? <div className="notice">{previewError}</div> : previewSections.length ? previewSections.map((section, index) => <article className="previewSection" key={index}><div className="previewLocation">{section.location}</div><p>{section.text}</p></article>) : <div className="empty">No extracted text is available for this document. Re-upload it to extract and index its contents.</div>}</div></section></div>}
+      <footer className="footer"><span>ContextForge · Original files stay on your device; indexed text is stored in D1.</span><a href="/mcp" target="_blank" rel="noreferrer">MCP endpoint ↗</a></footer>
     </main>
   );
 }
