@@ -8,7 +8,8 @@ import * as XLSX from "xlsx";
 
 (pdfjsLib as typeof pdfjsLib & { GlobalWorkerOptions: { workerSrc: string } }).GlobalWorkerOptions.workerSrc = pdfWorker;
 
-type Section = { text: string; location: string; page?: number; slide?: number; section?: string };
+type ImageAsset = { data_uri: string; mime_type: string; alt: string };
+type Section = { text: string; location: string; page?: number; slide?: number; section?: string; images?: ImageAsset[] };
 type CollectionRow = { id: string; name: string; description?: string | null; created_at?: string };
 type DocumentRow = {
   id: string; title: string; file_name: string; file_size_bytes: number;
@@ -51,6 +52,26 @@ function decodeXml(value: string) {
   const node = new DOMParser().parseFromString("<textarea>"+value+"</textarea>", "text/html").querySelector("textarea");
   return node?.value || value;
 }
+async function compressImage(blob: Blob, alt: string): Promise<ImageAsset | null> {
+  const bitmap = await createImageBitmap(blob);
+  const scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const context = canvas.getContext("2d");
+  if (!context) { bitmap.close(); return null; }
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  const compressed = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.62));
+  if (!compressed || compressed.size > 150 * 1024) return null;
+  const dataUri = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("Could not encode an embedded image."));
+    reader.readAsDataURL(compressed);
+  });
+  return { data_uri: dataUri, mime_type: "image/jpeg", alt: alt.slice(0, 200) };
+}
 async function extractSections(file: File): Promise<Section[]> {
   const ext = file.name.split(".").pop()?.toLowerCase() || "";
   if (ext === "pdf") {
@@ -75,7 +96,15 @@ async function extractSections(file: File): Promise<Section[]> {
       const xml = await zip.file(path)!.async("text");
       const slide = Number(path.match(/slide(\d+)/)?.[1]);
       const text = clean([...xml.matchAll(/<a:t[^>]*>([\s\S]*?)<\/a:t>/g)].map((match) => decodeXml(match[1])).join(" "));
-      if (text) sections.push({ text, location: "Slide " + slide, slide });
+      const mediaFiles = Object.keys(zip.files).filter((name) => /^ppt\/media\//i.test(name) && !zip.files[name].dir);
+      const images: ImageAsset[] = [];
+      for (const mediaPath of mediaFiles) {
+        const blob = await zip.files[mediaPath].async("blob");
+        const image = await compressImage(blob, "Presentation image: " + mediaPath.split("/").pop());
+        if (image) images.push(image);
+        if (images.length >= 12) break;
+      }
+      if (text || images.length) sections.push({ text: text || "Slide contains embedded images; OCR is not available.", location: "Slide " + slide, slide, images: slide === Number(paths[0]?.match(/slide(\d+)/)?.[1]) ? images : [] });
     }
     return sections;
   }
@@ -268,13 +297,13 @@ export default function Home() {
       <section className="panel addPanel">
         <form onSubmit={upload} className="uploadGrid">
           <label className="filePicker">
-            <span>{file ? file.name : "Choose a PDF, PPTX, DOCX, spreadsheet or text file"}</span>
-            <input type="file" accept=".pdf,.pptx,.docx,.xlsx,.xls,.csv,.txt,.md,.html,.htm" onChange={(event) => setFile(event.target.files?.[0] || null)} />
+            <span>{file ? file.name : "Choose a PDF, PPTX, DOCX, image, spreadsheet or text file"}</span>
+            <input type="file" accept=".pdf,.pptx,.docx,.xlsx,.xls,.csv,.txt,.md,.html,.htm,.jpg,.jpeg,.png,.webp,.gif" onChange={(event) => setFile(event.target.files?.[0] || null)} />
           </label>
           <select aria-label="Collection" value={collection} onChange={(event) => setCollection(event.target.value)}>{collections.map((item) => <option key={item.id} value={item.name}>{item.name}</option>)}</select>
           <button disabled={busy || !file || !collections.length}>{busy ? "Working…" : "Extract and index"}</button>
         </form>
-        <p className="small muted">Maximum local file size: 25 MB; extracted text limit: 500,000 characters. The original file never leaves your device. Only extracted text and document details are sent to the server. Extraction runs in your browser; scanned PDFs require OCR and are not indexed by this version.</p>
+        <p className="small muted">Maximum local file size: 25 MB; extracted text limit: 500,000 characters. The original file never leaves your device. Only extracted text, compressed page/slide images and document details are sent to the server. Extraction runs in your browser; scanned PDFs require OCR and are not indexed by this version.</p>
       </section>
       {message && <section className="notice" aria-live="polite"><strong>Upload &amp; indexing status</strong><p>{message}</p></section>}
       <section className="librarySection">
@@ -314,7 +343,7 @@ export default function Home() {
           {filtered.length === 0 && <div className="empty">No documents found.</div>}
         </div>
       </section>
-      {previewDocument && <div className="previewBackdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPreviewDocument(null); }}><section className="previewDialog" role="dialog" aria-modal="true" aria-label={"Preview " + previewDocument.file_name}><header className="previewHeader"><div className="previewHeading"><span className="previewKicker">DOCUMENT PREVIEW</span><h2>{previewDocument.file_name}</h2><span className="muted small">{previewDocument.collection} · {formatBytes(previewDocument.file_size_bytes)}</span></div><button type="button" className="previewClose" onClick={() => setPreviewDocument(null)} aria-label="Close preview">×</button></header><div className="previewBody">{previewBusy ? <div className="empty">Loading document content…</div> : previewError ? <div className="notice">{previewError}</div> : previewSections.length ? previewSections.map((section, index) => <article className="previewSection" key={index}><div className="previewLocation">{section.location}</div><p>{section.text}</p></article>) : <div className="empty">No extracted text is available for this document. Re-upload it to extract and index its contents.</div>}</div></section></div>}
+      {previewDocument && <div className="previewBackdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPreviewDocument(null); }}><section className="previewDialog" role="dialog" aria-modal="true" aria-label={"Preview " + previewDocument.file_name}><header className="previewHeader"><div className="previewHeading"><span className="previewKicker">DOCUMENT PREVIEW</span><h2>{previewDocument.file_name}</h2><span className="muted small">{previewDocument.collection} · {formatBytes(previewDocument.file_size_bytes)}</span></div><button type="button" className="previewClose" onClick={() => setPreviewDocument(null)} aria-label="Close preview">×</button></header><div className="previewBody">{previewBusy ? <div className="empty">Loading document content…</div> : previewError ? <div className="notice">{previewError}</div> : previewSections.length ? previewSections.map((section, index) => <article className="previewSection" key={index}><div className="previewLocation">{section.location}</div><p>{section.text}</p>{section.images?.map((image, imageIndex) => <img className="previewImage" key={imageIndex} src={image.data_uri} alt={image.alt} loading="lazy" />)}</article>) : <div className="empty">No extracted text is available for this document. Re-upload it to extract and index its contents.</div>}</div></section></div>}
       <footer className="footer"><span>ContextForge · Original files stay on your device; indexed text is stored in D1.</span><a href="/mcp" target="_blank" rel="noreferrer">MCP endpoint ↗</a></footer>
     </main>
   );
