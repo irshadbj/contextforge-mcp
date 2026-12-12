@@ -14,6 +14,7 @@ interface Env {
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   GOOGLE_API_KEY?: string;
+  GOOGLE_CLOUD_PROJECT_NUMBER?: string;
   GOOGLE_TOKEN_ENCRYPTION_KEY?: string;
 }
 type ImageAsset = { data_uri: string; mime_type: string; alt: string };
