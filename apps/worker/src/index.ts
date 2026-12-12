@@ -346,6 +346,8 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
     const rows=await env.DB.prepare("SELECT id,name,description,created_at FROM collections ORDER BY name COLLATE NOCASE").all();
     return json(rows.results||[]);
   }
+  const collectionMatch=path.match(/^\/api\/collections\/([0-9a-f-]{36})$/i);
+  if(collectionMatch&&request.method==="DELETE") return json(await deleteCollection(env,collectionMatch[1]));
   if(path==="/api/collections"&&request.method==="POST") {
     const body=await request.json().catch(()=>null) as {name?:string;description?:string}|null;
     const name=typeof body?.name==="string"?body.name.trim().replace(/\s+/g," ").slice(0,100):"";
@@ -360,8 +362,37 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
     return json({id,name,description:typeof body?.description==="string"?body.description.trim().slice(0,500):null},201);
   }
   if(path==="/api/documents"&&request.method==="GET") {
-    const rows=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,error_message,created_at FROM documents ORDER BY created_at DESC LIMIT 100").all();
+    const rows=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,checksum,error_message,created_at FROM documents ORDER BY created_at DESC LIMIT 100").all();
     return json(rows.results||[]);
+  }
+  const documentMatch=path.match(/^\/api\/documents\/([0-9a-f-]{36})$/i);
+  if(documentMatch&&request.method==="DELETE") return json(await deleteDocument(env,documentMatch[1]));
+  if(documentMatch&&request.method==="PATCH") {
+    const body=await request.json().catch(()=>null) as {title?:string;file_name?:string;collection?:string;description?:string|null}|null;
+    if(!body) return errorResponse("A JSON document update is required.",400,requestId);
+    const fields:string[]=[];const values:any[]=[];
+    for(const key of ["title","file_name","collection","description"] as const) if(body[key]!==undefined){fields.push(key+"=?");values.push(body[key]);}
+    if(!fields.length) return errorResponse("No document fields were supplied.",400,requestId);
+    fields.push("updated_at=datetime('now')");values.push(documentMatch[1]);
+    const result=await env.DB.prepare("UPDATE documents SET "+fields.join(",")+" WHERE id=?").bind(...values).run();
+    if(!result.meta.changes) return errorResponse("The requested document was not found.",404,requestId,"DOCUMENT_NOT_FOUND");
+    return json({updated:true,document_id:documentMatch[1]});
+  }
+  const duplicateMatch=path.match(/^\/api\/documents\/([0-9a-f-]{36})\/duplicate$/i);
+  if(duplicateMatch&&request.method==="POST") {
+    const body=await request.json().catch(()=>null) as {sections?:Section[];strategy?:"merge"|"replace";file_name?:string;file_size_bytes?:number;checksum?:string;collection?:string}|null;
+    if(!body||!Array.isArray(body.sections)||!["merge","replace"].includes(body.strategy||"")) return errorResponse("Duplicate handling requires sections and a merge or replace strategy.",400,requestId,"DUPLICATE_STRATEGY_REQUIRED","Choose merge or replace and retry.");
+    const existing=await env.DB.prepare("SELECT id,extracted_text FROM documents WHERE id=?").bind(duplicateMatch[1]).first<{id:string;extracted_text:string|null}>();
+    if(!existing) return errorResponse("The duplicate document no longer exists.",404,requestId,"DOCUMENT_NOT_FOUND");
+    let sections=body.sections;
+    if(body.strategy==="merge"&&existing.extracted_text) {
+      let previous:Section[]=[];try{previous=JSON.parse(existing.extracted_text);}catch{}
+      const seen=new Set(previous.map(section=>section.location+"|"+section.text));
+      sections=[...previous,...body.sections.filter(section=>!seen.has(section.location+"|"+section.text))];
+    }
+    const result=await indexSections(env,existing.id,sections);
+    await env.DB.prepare("UPDATE documents SET file_name=COALESCE(?,file_name),title=COALESCE(?,title),file_size_bytes=COALESCE(?,file_size_bytes),checksum=COALESCE(?,checksum),collection=COALESCE(?,collection),updated_at=datetime('now') WHERE id=?").bind(body.file_name||null,body.file_name?body.file_name.replace(/\\.[^.]+$/,""):null,body.file_size_bytes||null,body.checksum||null,body.collection||null,existing.id).run();
+    return json({...result,duplicate:true,strategy:body.strategy});
   }
   const documentContentMatch=path.match(/^\/api\/documents\/([0-9a-f-]{36})\/content$/i);
   if(documentContentMatch&&request.method==="GET") {
