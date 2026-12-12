@@ -65,9 +65,10 @@ Before using the application, create its database tables.
 2. Open the database's **Console**.
 3. Open `apps/worker/migrations/0001_initial.sql` in the GitHub repository, copy the complete SQL contents into the D1 Console, and execute it.
 4. Repeat with `apps/worker/migrations/0002_oauth.sql` to create the OAuth client, authorization-code, and token tables.
-5. Confirm that the library tables and `oauth_clients`, `oauth_codes`, and `oauth_tokens` exist.
+5. Run `apps/worker/migrations/0003_checksums.sql` to add unique SHA-256 document checksums and persist OAuth permission scopes.
+6. Confirm that the library tables, the `documents.checksum` column, and the `scope` columns on `oauth_codes` and `oauth_tokens` exist.
 
-The migration creates the initial schema and the default `Unsorted` collection. Apply any future migration files in numerical order before relying on features that require them.
+Apply every migration in numerical order. Do not skip a migration or execute `0003_checksums.sql` before `0001_initial.sql` and `0002_oauth.sql`.
 
 ## 4. Add the Worker secrets
 
