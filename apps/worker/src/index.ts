@@ -137,13 +137,17 @@ async function search(env:Env, query:string, limit:number): Promise<Record<strin
   const unique=[...new Set(tokens)].slice(0,20);
   if(!unique.length) return [];
   const expression=unique.map(token=>'"'+token.replace(/"/g,'""')+'"').join(" OR ");
-  const found=await env.DB.prepare("SELECT c.id FROM knowledge_chunks_fts JOIN knowledge_chunks c ON c.id=knowledge_chunks_fts.chunk_id JOIN documents d ON d.id=c.document_id AND d.active_job_id=c.job_id WHERE knowledge_chunks_fts MATCH ? ORDER BY bm25(knowledge_chunks_fts) LIMIT ?").bind(expression,Math.min(50,limit*4)).all<{id:string}>();
+  const candidateSql="SELECT c.id FROM knowledge_chunks_fts JOIN knowledge_chunks c ON c.id=knowledge_chunks_fts.chunk_id JOIN documents d ON d.id=c.document_id AND d.active_job_id=c.job_id WHERE knowledge_chunks_fts MATCH ? ORDER BY bm25(knowledge_chunks_fts)"+(limit?" LIMIT ?":"");
+  const found=limit?await env.DB.prepare(candidateSql).bind(expression,limit).all<{id:string}>():await env.DB.prepare(candidateSql).bind(expression).all<{id:string}>();
   const ids=(found.results||[]).map(row=>row.id);
   if(!ids.length) return [];
-  const placeholders=ids.map(()=>"?").join(",");
-  const rows=await env.DB.prepare("SELECT c.id AS chunk_id,d.id AS document_id,d.title AS document_title,c.content,c.location_label,c.citation,c.page_number,c.slide_number FROM knowledge_chunks c JOIN documents d ON d.id=c.document_id AND d.active_job_id=c.job_id WHERE c.id IN ("+placeholders+")").bind(...ids).all<Record<string,unknown>>();
-  const byId=new Map((rows.results||[]).map(row=>[String(row.chunk_id),row]));
-  return ids.slice(0,limit).flatMap((id,rank)=>{const row=byId.get(id);return row?[{...row,rank:rank+1}]:[];});
+  const byId=new Map<string,Record<string,unknown>>();
+  for(let i=0;i<ids.length;i+=80) {
+    const batch=ids.slice(i,i+80), placeholders=batch.map(()=>"?").join(",");
+    const rows=await env.DB.prepare("SELECT c.id AS chunk_id,d.id AS document_id,d.title AS document_title,c.content,c.location_label,c.citation,c.page_number,c.slide_number FROM knowledge_chunks c JOIN documents d ON d.id=c.document_id AND d.active_job_id=c.job_id WHERE c.id IN ("+placeholders+")").bind(...batch).all<Record<string,unknown>>();
+    for(const row of rows.results||[]) byId.set(String(row.chunk_id),row);
+  }
+  return ids.flatMap((id,rank)=>{const row=byId.get(id);return row?[{...row,rank:rank+1}]:[];});
 }
 async function indexSections(env:Env,id:string,sections:Section[]) {
   const doc=await env.DB.prepare("SELECT id,title,active_job_id FROM documents WHERE id=?").bind(id).first<{id:string;title:string;active_job_id:string|null}>();
@@ -245,18 +249,18 @@ async function deleteCollection(env:Env,id:string) {
 }
 function createMcpServer(env:Env,writable=false) {
   const server = new McpServer({name:env.APP_NAME||"ContextForge MCP",version:"1.0.0"});
-  server.registerTool("search_knowledge",{description:"Search study materials using D1 full-text keyword search. Returns relevant passages with document and page/slide citations.",inputSchema:z.object({query:z.string().min(2).max(1000),limit:z.number().int().min(1).max(20).optional()})},async({query,limit})=>({content:[{type:"text",text:JSON.stringify({query,search_type:"full_text_keyword",results:await search(env,query,limit??8)},null,2)}]}));
-  server.registerTool("list_knowledge_documents",{description:"List uploaded study documents and indexing status.",inputSchema:z.object({collection:z.string().optional(),limit:z.number().int().min(1).max(100).optional()})},async({collection,limit})=>{
-    const sql="SELECT id,title,file_name,mime_type,file_size_bytes,status,collection,checksum,created_at,error_message FROM documents "+(collection?"WHERE collection=? ":"")+"ORDER BY created_at DESC LIMIT ?";
-    const stmt=collection?env.DB.prepare(sql).bind(collection,limit??30):env.DB.prepare(sql).bind(limit??30);
+  server.registerTool("search_knowledge",{description:"Search study materials using D1 full-text keyword search. Returns relevant passages with document and page/slide citations.",inputSchema:z.object({query:z.string().min(2),limit:z.number().int().positive().optional()})},async({query,limit})=>({content:[{type:"text",text:JSON.stringify({query,search_type:"full_text_keyword",results:await search(env,query,limit)},null,2)}]}));
+  server.registerTool("list_knowledge_documents",{description:"List uploaded study documents and indexing status.",inputSchema:z.object({collection:z.string().optional(),limit:z.number().int().positive().optional()})},async({collection,limit})=>{
+    const sql="SELECT id,title,file_name,mime_type,file_size_bytes,status,collection,checksum,created_at,error_message FROM documents "+(collection?"WHERE collection=? ":"")+"ORDER BY created_at DESC"+(limit?" LIMIT ?":"");
+    const stmt=collection?(limit?env.DB.prepare(sql).bind(collection,limit):env.DB.prepare(sql).bind(collection)):(limit?env.DB.prepare(sql).bind(limit):env.DB.prepare(sql));
     const rows=await stmt.all(); return {content:[{type:"text",text:JSON.stringify(rows.results||[],null,2)}]};
   });
   server.registerTool("get_document",{description:"Get metadata and indexing status for one study document.",inputSchema:z.object({document_id:z.string().uuid()})},async({document_id})=>{
     const row=await env.DB.prepare("SELECT id,title,file_name,mime_type,file_size_bytes,status,collection,description,checksum,error_message,created_at FROM documents WHERE id=?").bind(document_id).first();
     return {content:[{type:"text",text:JSON.stringify(row||{},null,2)}]};
   });
-  server.registerTool("get_study_context",{description:"Retrieve source-grounded study passages with page/slide locations using full-text keyword search.",inputSchema:z.object({topic:z.string().min(2).max(1000),limit:z.number().int().min(1).max(15).optional()})},async({topic,limit})=>{
-    const rows=await search(env,topic,limit??10);
+  server.registerTool("get_study_context",{description:"Retrieve source-grounded study passages with page/slide locations using full-text keyword search.",inputSchema:z.object({topic:z.string().min(2),limit:z.number().int().positive().optional()})},async({topic,limit})=>{
+    const rows=await search(env,topic,limit);
     return {content:[{type:"text",text:JSON.stringify({topic,instruction:"Ground claims in supplied passages. Cite document and page/slide where available. Identify missing evidence rather than inventing details.",sources:rows.map((r,i)=>({source_number:i+1,document:r.document_title,location:r.location_label,passage:r.content,citation:r.citation}))},null,2)}]};
   });
   server.registerTool("list_collections",{description:"List study-material collections.",inputSchema:z.object({})},async()=>{
