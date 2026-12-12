@@ -15,6 +15,16 @@ type DocumentRow = {
   collection: string; error_message?: string | null; created_at: string;
 };
 
+async function readJson<T = any>(response: Response): Promise<T> {
+  const contentType = response.headers.get("content-type") || "";
+  if (!contentType.toLowerCase().includes("application/json")) {
+    const detail = response.status === 1101
+      ? "Cloudflare reports that the Worker threw an exception."
+      : "The request reached a route that returned a web page instead of API data.";
+    throw new Error(detail + " (HTTP " + response.status + "). Confirm that the latest ContextForge Worker is deployed to the contextforge-mcp service, then check Workers Logs.");
+  }
+  return response.json() as Promise<T>;
+}
 function formatBytes(bytes: number) {
   if (bytes < 1024) return bytes + " B";
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
@@ -95,11 +105,11 @@ export default function Home() {
     const response = await fetch("/api/documents", { cache: "no-store" });
     if (response.status === 401) { setAuthenticated(false); return; }
     if (!response.ok) throw new Error(await response.text());
-    setDocuments(await response.json());
+    setDocuments(await readJson<DocumentRow[]>(response));
   }, []);
 
   useEffect(() => {
-    fetch("/api/session").then((response) => response.json()).then(async (data) => {
+    fetch("/api/session").then((response) => readJson<{ authenticated: boolean }>(response)).then(async (data) => {
       setAuthenticated(Boolean(data.authenticated));
       if (data.authenticated) {
         try { await loadDocuments(); }
@@ -112,7 +122,7 @@ export default function Home() {
     event.preventDefault(); setBusy(true); setMessage("");
     try {
       const response = await fetch("/api/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password }) });
-      const data = await response.json();
+      const data = await readJson<{ error?: string; authenticated?: boolean }>(response);
       if (!response.ok) throw new Error(data.error || "Login failed.");
       setAuthenticated(true); setPassword(""); await loadDocuments();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Login failed."); }
@@ -140,7 +150,7 @@ export default function Home() {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ document_id: data.document.id, sections })
       });
-      const result = await indexed.json();
+      const result = await readJson<{ error?: string; chunks?: number }>(indexed);
       if (!indexed.ok) throw new Error(result.error || "The document details were saved, but indexing failed.");
       setMessage("Indexed " + file.name + " (" + result.chunks + " searchable passages).");
       setFile(null); await loadDocuments();
@@ -208,7 +218,7 @@ export default function Home() {
         </form>
         <p className="small muted">Maximum local file size: 25 MB; extracted text limit: 500,000 characters. The original file never leaves your device. Only extracted text and document details are sent to the server. Extraction runs in your browser; scanned PDFs require OCR and are not indexed by this version.</p>
       </section>
-      {message && <div className="notice">{message}</div>}
+      {message && <section className="notice" aria-live="polite"><strong>Upload &amp; indexing status</strong><p>{message}</p></section>}
       <section className="librarySection">
         <div className="sectionHead"><div><p className="eyebrow">LIBRARY</p><h2>Study documents <span className="count">{documents.length}</span></h2></div><button className="secondary" onClick={() => loadDocuments().catch((error) => setMessage(error.message))}>Refresh</button></div>
         <input className="searchInput" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter by title, collection or status…" />
