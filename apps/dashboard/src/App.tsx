@@ -32,7 +32,7 @@ async function readJson<T = any>(response: Response, allowError = false): Promis
     const detail = response.status === 1101
       ? "Cloudflare reports that the Worker threw an exception."
       : "The server returned a web page instead of the expected JSON API response.";
-    throw new Error(detail + " (HTTP " + response.status + "). Check that the latest Worker is deployed and inspect Cloudflare Workers Logs." + (requestId ? "\\nRequest ID: " + requestId : ""));
+    throw new Error(detail + " (HTTP " + response.status + "). Check that the latest Worker is deployed and inspect Cloudflare Workers Logs." + (requestId ? "\nRequest ID: " + requestId : ""));
   }
   const data = await response.json() as T & { error?: string | ApiError };
   if (!response.ok && !allowError) throw new Error(describeApiError(data.error, response.status, requestId));
