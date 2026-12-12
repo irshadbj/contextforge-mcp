@@ -72,7 +72,7 @@ For the complete walkthrough, see the [Cloudflare deployment guide](docs/DEPLOYM
 
 1. Create a Cloudflare D1 database.
 2. Add your own D1 database ID to `apps/worker/wrangler.toml`.
-3. Configure the three Worker secrets.
+3. Configure the three required Worker secrets for the dashboard and MCP endpoint. Google Drive secrets and variables are optional.
 4. Install dependencies and apply the D1 migration.
 5. Build and deploy the Worker and dashboard.
 6. Open the dashboard and connect your MCP client to the `/mcp` endpoint.
