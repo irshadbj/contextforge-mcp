@@ -6,7 +6,7 @@ This guide describes the selected-file Google Drive connection. Google Drive is 
 
 ContextForge requests the Google OAuth scope `https://www.googleapis.com/auth/drive.file`. This is the selected-file/app-created-file scope, not full-drive read access. Users choose individual files with Google Picker. ContextForge does not request `drive.readonly` or enumerate an entire Drive.
 
-**Folder selection is deliberately conservative:** selecting a folder does not guarantee that every existing child file is authorized under `drive.file`. The first release therefore treats Picker-selected files as the import unit. Folder-based selection must verify each child is individually available before it can be considered selected; it must never silently broaden access to the entire Drive.
+**Folder selection is deliberately conservative:** selecting a folder does not guarantee that every existing child file is authorized under `drive.file`. The first release accepts a selected folder and attempts to list its immediate children under the same restricted scope. Only children the Drive API makes available to the app are imported; inaccessible children are not granted implicitly. Folder traversal is one level deep in this release.
 
 ## Data flow
 
@@ -16,7 +16,7 @@ ContextForge requests the Google OAuth scope `https://www.googleapis.com/auth/dr
 4. Google Picker presents files the user can select. The browser receives a short-lived access token only for the Picker/API interaction.
 5. Selected file metadata is stored in D1. The source file remains in Google Drive.
 6. ContextForge retrieves/export selected files and sends them through the existing extraction and indexing pipeline. The extracted text, page/slide metadata, and compressed image previews are stored in D1; original Drive binaries are not copied into R2 or retained by ContextForge.
-7. Manual sync can be started from the dashboard. Scheduled sync uses Cloudflare Cron Triggers to check the Google Drive Changes API and identify sources that need refreshing.
+7. Manual sync can be started from the dashboard. Scheduled sync uses a six-hour Cloudflare Cron Trigger to check the Google Drive Changes API and identify sources that need refreshing. The scheduled job marks changed sources as stale and removes deleted/revoked sources from active search. It does not re-run the browser-based PDF/Office/image extraction pipeline in the background; an administrator must use **Import / refresh** in the dashboard to re-extract and re-index changed content.
 
 ## Supported Google-native files
 
@@ -29,7 +29,7 @@ Other selected files use their original Drive binary format when it is supported
 ## Synchronization semantics
 
 - **Manual:** an administrator can check selected sources and refresh their extracted content.
-- **Scheduled:** a Worker Cron Trigger checks the Drive Changes API and marks changed/deleted sources. Updated files are re-extracted before replacing their indexed content; deleted or access-revoked sources are excluded from active Drive-source retrieval without deleting unrelated local documents.
+- **Scheduled:** a Worker Cron Trigger checks the Drive Changes API every six hours and marks changed sources as stale. An administrator then selects **Import / refresh** in the dashboard to re-extract and replace the indexed content. Deleted or access-revoked sources are excluded from active search without deleting unrelated local documents.
 - A Drive file's ID is the stable source identity. Modified time/revision and checksum are used to detect changes.
 - Re-importing a Drive source updates its existing ContextForge document rather than creating a second record.
 - Disconnecting Google Drive revokes the stored connection where possible and removes encrypted OAuth credentials. It does not delete indexed documents unless the administrator explicitly chooses to remove the imported Drive materials.
