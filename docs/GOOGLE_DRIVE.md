@@ -42,13 +42,13 @@ Create a Google Cloud project and configure the OAuth consent screen. Create an 
 https://YOUR-WORKER.workers.dev/drive/callback
 ```
 
-Enable the Google Drive API and configure Google Picker. The browser API key should be restricted to the deployed ContextForge origin and the Google Picker/Drive APIs. Keep the OAuth client secret and token-encryption key private.
+Enable the Google Drive API and configure Google Picker. The browser API key should be restricted to the deployed ContextForge origin, `https://docs.google.com/*` (Picker runs in a Google-hosted iframe), and the Google Picker/Drive APIs. The Picker builder also needs the numeric Google Cloud project number. Keep the OAuth client secret and token-encryption key private.
 
 Add these Worker secrets:
 
 - `GOOGLE_CLIENT_ID` — OAuth web client ID.
 - `GOOGLE_CLIENT_SECRET` — OAuth web client secret.
-- `GOOGLE_API_KEY` — restricted Google API key used by Picker.
+- `GOOGLE_API_KEY` — restricted Google API key used by Picker.\n- `GOOGLE_CLOUD_PROJECT_NUMBER` — numeric Google Cloud project number used as the Picker App ID (Worker variable; not a secret).
 - `GOOGLE_TOKEN_ENCRYPTION_KEY` — 32 random bytes encoded as base64; used for AES-GCM encryption of refresh/access tokens at rest.
 
 Do not add these values to GitHub, dashboard HTML, or build variables. The OAuth client ID and restricted Picker API key may be delivered to the authenticated dashboard at runtime; the client secret and encryption key must never be exposed.
