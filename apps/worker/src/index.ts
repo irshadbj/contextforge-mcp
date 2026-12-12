@@ -154,9 +154,9 @@ async function indexSections(env:Env,id:string,sections:Section[]) {
   if(!normalized.length||total>500_000) throw new Error("Extracted text is empty or exceeds the 500,000-character indexing limit.");
   if(imageBytes>850_000) throw new Error("Compressed images exceed the 850 KB per-document D1 storage limit.");
   if(sections.some((section)=>section.images?.some((image)=>image.data_uri.length>210_000))) throw new Error("An image exceeds the 150 KB compressed image limit.");
-  const chunks=makeChunks(normalized,id,crypto.randomUUID(),doc.title);
+  const job=crypto.randomUUID();
+  const chunks=makeChunks(normalized,id,job,doc.title);
   if(!chunks.length && !normalized.some(section=>section.images?.length)) throw new Error("No usable text chunks or images were produced.");
-  const job=chunks[0].job_id;
   await env.DB.prepare("UPDATE documents SET status='processing',error_message=NULL,updated_at=datetime('now') WHERE id=?").bind(id).run();
   try {
     for(let i=0;i<chunks.length;i+=50) {
@@ -238,12 +238,12 @@ function createMcpServer(env:Env,writable=false) {
   const server = new McpServer({name:env.APP_NAME||"ContextForge MCP",version:"1.0.0"});
   server.registerTool("search_knowledge",{description:"Search study materials using D1 full-text keyword search. Returns relevant passages with document and page/slide citations.",inputSchema:z.object({query:z.string().min(2).max(1000),limit:z.number().int().min(1).max(20).optional()})},async({query,limit})=>({content:[{type:"text",text:JSON.stringify({query,search_type:"full_text_keyword",results:await search(env,query,limit??8)},null,2)}]}));
   server.registerTool("list_knowledge_documents",{description:"List uploaded study documents and indexing status.",inputSchema:z.object({collection:z.string().optional(),limit:z.number().int().min(1).max(100).optional()})},async({collection,limit})=>{
-    const sql="SELECT id,title,file_name,mime_type,file_size_bytes,status,collection,created_at,error_message FROM documents "+(collection?"WHERE collection=? ":"")+"ORDER BY created_at DESC LIMIT ?";
+    const sql="SELECT id,title,file_name,mime_type,file_size_bytes,status,collection,checksum,created_at,error_message FROM documents "+(collection?"WHERE collection=? ":"")+"ORDER BY created_at DESC LIMIT ?";
     const stmt=collection?env.DB.prepare(sql).bind(collection,limit??30):env.DB.prepare(sql).bind(limit??30);
     const rows=await stmt.all(); return {content:[{type:"text",text:JSON.stringify(rows.results||[],null,2)}]};
   });
   server.registerTool("get_document",{description:"Get metadata and indexing status for one study document.",inputSchema:z.object({document_id:z.string().uuid()})},async({document_id})=>{
-    const row=await env.DB.prepare("SELECT id,title,file_name,mime_type,file_size_bytes,status,collection,description,error_message,created_at FROM documents WHERE id=?").bind(document_id).first();
+    const row=await env.DB.prepare("SELECT id,title,file_name,mime_type,file_size_bytes,status,collection,description,checksum,error_message,created_at FROM documents WHERE id=?").bind(document_id).first();
     return {content:[{type:"text",text:JSON.stringify(row||{},null,2)}]};
   });
   server.registerTool("get_study_context",{description:"Retrieve source-grounded study passages with page/slide locations using full-text keyword search.",inputSchema:z.object({topic:z.string().min(2).max(1000),limit:z.number().int().min(1).max(15).optional()})},async({topic,limit})=>{
