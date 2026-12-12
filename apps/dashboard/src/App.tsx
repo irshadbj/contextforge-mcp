@@ -23,7 +23,7 @@ function describeApiError(value: unknown, status: number, requestId?: string) {
   if (detail.action) parts.push("Next step: " + detail.action);
   const id = detail.request_id || requestId;
   if (id) parts.push("Request ID: " + id);
-  return parts.join("\\n");
+  return parts.join("\n");
 }
 async function readJson<T = any>(response: Response, allowError = false): Promise<T> {
   const requestId = response.headers.get("x-request-id") || undefined;
@@ -134,8 +134,7 @@ export default function Home() {
     event.preventDefault(); setBusy(true); setMessage("");
     try {
       const response = await fetch("/api/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password }) });
-      const data = await readJson<{ error?: string; authenticated?: boolean }>(response);
-      if (!response.ok) throw new Error(data.error || "Login failed.");
+      const data = await readJson<{ authenticated?: boolean }>(response);
       setAuthenticated(true); setPassword(""); await loadDocuments();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Login failed."); }
     finally { setBusy(false); }
@@ -155,15 +154,13 @@ export default function Home() {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ file_name: file.name, file_size_bytes: file.size, collection })
       });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Upload failed.");
+      const data = await readJson<{ document: { id: string } }>(response);
       setMessage("Indexing extracted text in D1…");
       const indexed = await fetch("/api/index", {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ document_id: data.document.id, sections })
       });
-      const result = await readJson<{ error?: string; chunks?: number }>(indexed);
-      if (!indexed.ok) throw new Error(result.error || "The document details were saved, but indexing failed.");
+      const result = await readJson<{ chunks?: number }>(indexed);
       setMessage("Indexed " + file.name + " (" + result.chunks + " searchable passages).");
       setFile(null); await loadDocuments();
     } catch (error) {
@@ -176,8 +173,7 @@ export default function Home() {
     setProcessingId(documentId); setMessage("");
     try {
       const response = await fetch("/api/process", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ document_id: documentId }) });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Indexing failed.");
+      await readJson(response);
       setMessage("Document re-indexed successfully."); await loadDocuments();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Indexing failed.");
