@@ -1,6 +1,6 @@
 # Google Drive integration
 
-This guide describes the selected-file Google Drive connection. Google Drive is an additional source; local uploads continue to work independently.
+This guide describes the selected-file Google Drive connection. Google Drive is an additional source; local uploads continue to work independently. Drive is disabled by default until all five Google configuration values are present. With missing or partial configuration, status/source endpoints return safe empty results, connection and Picker actions explain that setup is incomplete, and the scheduled job performs no Drive database work.
 
 ## Access model
 
