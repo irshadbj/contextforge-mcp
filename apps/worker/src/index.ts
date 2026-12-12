@@ -149,7 +149,10 @@ async function indexSections(env:Env,id:string,sections:Section[]) {
     images:Array.isArray(s.images)?s.images.slice(0,20).filter((image)=>image&&typeof image.data_uri==="string"&&/^data:image\/(jpeg|png|webp|gif);base64,/i.test(image.data_uri)&&image.data_uri.length<=210_000).map((image)=>({data_uri:image.data_uri,mime_type:"image/jpeg",alt:typeof image.alt==="string"?image.alt.slice(0,200):"Document image"})):undefined
   })).filter(s=>s.text || s.images?.length);
   const total=normalized.reduce((n,s)=>n+s.text.length,0);
+  const imageBytes=normalized.reduce((n,s)=>n+(s.images||[]).reduce((m,image)=>m+image.data_uri.length,0),0);
   if(!normalized.length||total>500_000) throw new Error("Extracted text is empty or exceeds the 500,000-character indexing limit.");
+  if(imageBytes>850_000) throw new Error("Compressed images exceed the 850 KB per-document D1 storage limit.");
+  if(sections.some((section)=>section.images?.some((image)=>image.data_uri.length>210_000))) throw new Error("An image exceeds the 150 KB compressed image limit.");
   const chunks=makeChunks(normalized,id,crypto.randomUUID(),doc.title);
   if(!chunks.length) throw new Error("No usable text chunks were produced.");
   const job=chunks[0].job_id;
