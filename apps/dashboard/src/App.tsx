@@ -2,14 +2,15 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import pdfWorker from "pdfjs-dist/legacy/build/pdf.worker.mjs?url";
-import mammoth from "mammoth/mammoth.browser";
 import JSZip from "jszip";
 import * as XLSX from "xlsx";
 
 (pdfjsLib as typeof pdfjsLib & { GlobalWorkerOptions: { workerSrc: string } }).GlobalWorkerOptions.workerSrc = pdfWorker;
 
 type ImageAsset = { data_uri: string; mime_type: string; alt: string };
-type Section = { text: string; location: string; page?: number; slide?: number; section?: string; images?: ImageAsset[] };
+type RichRun = { text: string; bold?: boolean; italic?: boolean; underline?: boolean; fontSize?: number; fontFamily?: string; color?: string };
+type RichLine = { runs: RichRun[] };
+type Section = { text: string; location: string; page?: number; slide?: number; section?: string; images?: ImageAsset[]; lines?: RichLine[] };
 type CollectionRow = { id: string; name: string; description?: string | null; created_at?: string };
 type DocumentRow = {
   id: string; title: string; file_name: string; file_size_bytes: number;
@@ -52,29 +53,78 @@ function formatBytes(bytes: number) {
 function clean(value: string) {
   return value.replace(/\r/g, "").replace(/[\t ]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
-function decodeXml(value: string) {
-  const node = new DOMParser().parseFromString("<textarea>"+value+"</textarea>", "text/html").querySelector("textarea");
-  return node?.value || value;
+function richLinesFromPdf(content: any): RichLine[] {
+  const groups = new Map<number, RichRun[]>();
+  for (const item of content.items || []) {
+    if (!("str" in item) || !item.str) continue;
+    const y = Math.round(Number(item.transform?.[5] || 0) * 2) / 2;
+    const styles = content.styles || {};
+    const fontName = String(styles[item.fontName]?.fontFamily || item.fontName || "");
+    const fontSize = Math.max(1, Math.round(Math.hypot(Number(item.transform?.[0] || 0), Number(item.transform?.[1] || 0)) * 10) / 10);
+    const lower = fontName.toLowerCase();
+    const run: RichRun = { text: item.str, fontFamily: fontName || undefined, fontSize };
+    if (/(bold|black|heavy|demi|semibold)/.test(lower)) run.bold = true;
+    if (/(italic|oblique)/.test(lower)) run.italic = true;
+    const current = groups.get(y) || [];
+    current.push(run);
+    groups.set(y, current);
+  }
+  return [...groups.entries()].sort((a,b) => b[0] - a[0]).map(([,runs]) => ({ runs }));
 }
 async function compressImage(blob: Blob, alt: string): Promise<ImageAsset | null> {
   const bitmap = await createImageBitmap(blob);
-  const scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height));
+  let scale = Math.min(1, 1200 / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
   const context = canvas.getContext("2d");
   if (!context) { bitmap.close(); return null; }
-  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  let compressed: Blob | null = null;
+  for (let attempt = 0; attempt < 7; attempt++) {
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    compressed = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", Math.max(0.35, 0.72 - attempt * 0.06)));
+    if (compressed && compressed.size <= 150 * 1024) break;
+    scale *= 0.82;
+  }
   bitmap.close();
-  const compressed = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.62));
   if (!compressed || compressed.size > 150 * 1024) return null;
   const dataUri = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
+    const reader = new FileReader(); reader.onload = () => resolve(String(reader.result));
     reader.onerror = () => reject(new Error("Could not encode an embedded image."));
-    reader.readAsDataURL(compressed);
+    reader.readAsDataURL(compressed!);
   });
   return { data_uri: dataUri, mime_type: "image/jpeg", alt: alt.slice(0, 200) };
+}
+function richLinesFromXml(xml: string, family: "word" | "powerpoint"): RichLine[] {
+  const parsed = new DOMParser().parseFromString(xml, "application/xml");
+  if (parsed.querySelector("parsererror")) return [];
+  return Array.from(parsed.getElementsByTagNameNS("*", "p")).map((paragraph) => {
+    const runs = Array.from(paragraph.getElementsByTagNameNS("*", "r")).map((run) => {
+      const text = Array.from(run.getElementsByTagNameNS("*", "t")).map((node) => node.textContent || "").join("");
+      const props = Array.from(run.children).find((node) => node.localName === "rPr");
+      const nodes = props ? Array.from(props.getElementsByTagName("*")) : [];
+      const has = (name: string) => nodes.some((node) => node.localName === name && node.getAttribute("val") !== "0");
+      const size = Number(nodes.find((node) => node.localName === "sz")?.getAttribute("val"));
+      const colorNode = nodes.find((node) => node.localName === "color" || node.localName === "srgbClr");
+      const fontNode = nodes.find((node) => node.localName === "rFonts" || node.localName === "latin");
+      const result: RichRun = { text };
+      if (has("b")) result.bold = true;
+      if (has("i")) result.italic = true;
+      if (has("u")) result.underline = true;
+      if (Number.isFinite(size) && size > 0) result.fontSize = family === "word" ? size / 2 : size / 100;
+      const color = colorNode?.getAttribute("val") || colorNode?.getAttribute("lastClr");
+      if (color && /^[0-9a-f]{6}$/i.test(color)) result.color = "#" + color;
+      const font = fontNode?.getAttribute("ascii") || fontNode?.getAttribute("typeface");
+      if (font) result.fontFamily = font;
+      return result;
+    }).filter((run) => run.text.length);
+    if (!runs.length) {
+      const text = Array.from(paragraph.getElementsByTagNameNS("*", "t")).map((node) => node.textContent || "").join("");
+      return { runs: text ? [{ text }] : [] };
+    }
+    return { runs };
+  }).filter((line) => line.runs.length);
 }
 async function extractSections(file: File): Promise<Section[]> {
   const ext = file.name.split(".").pop()?.toLowerCase() || "";
@@ -90,7 +140,8 @@ async function extractSections(file: File): Promise<Section[]> {
       for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
         const page = await pdf.getPage(pageNumber);
         const content = await page.getTextContent();
-        const text = clean(content.items.map((item) => "str" in item ? item.str : "").join(" "));
+        const lines = richLinesFromPdf(content);
+        const text = clean(lines.map((line) => line.runs.map((run) => run.text).join("")).join("\n"));
         const base = page.getViewport({ scale: 1 });
         const viewport = page.getViewport({ scale: Math.min(1, 1000 / base.width) });
         const canvas = document.createElement("canvas");
@@ -98,12 +149,15 @@ async function extractSections(file: File): Promise<Section[]> {
         canvas.height = Math.max(1, Math.round(viewport.height));
         const context = canvas.getContext("2d");
         let images: ImageAsset[] = [];
-        if (context) {
+        const operators = await page.getOperatorList();
+        const imageOps = new Set([pdfjsLib.OPS.paintImageXObject, pdfjsLib.OPS.paintInlineImageXObject, pdfjsLib.OPS.paintImageMaskXObject]);
+        const hasEmbeddedImages = operators.fnArray.some((operation) => imageOps.has(operation));
+        if (context && hasEmbeddedImages) {
           await page.render({ canvas, canvasContext: context, viewport } as any).promise;
           const rendered = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.55));
           if (rendered) { const image = await compressImage(rendered, "PDF page " + pageNumber); if (image) images = [image]; }
         }
-        if (text || images.length) sections.push({ text: text || "Page image (OCR is not available).", location: "Page " + pageNumber, page: pageNumber, images });
+        if (text || images.length) sections.push({ text: text || "Page image (OCR is not available).", lines, location: "Page " + pageNumber, page: pageNumber, images });
         canvas.width = 0; canvas.height = 0;
       }
     } finally { await pdf.destroy(); }
@@ -117,7 +171,8 @@ async function extractSections(file: File): Promise<Section[]> {
     for (const path of paths) {
       const xml = await zip.file(path)!.async("text");
       const slide = Number(path.match(/slide(\d+)/)?.[1]);
-      const text = clean([...xml.matchAll(/<a:t[^>]*>([\s\S]*?)<\/a:t>/g)].map((match) => decodeXml(match[1])).join(" "));
+      const lines = richLinesFromXml(xml, "powerpoint");
+      const text = clean(lines.map((line) => line.runs.map((run) => run.text).join("")).join("\n"));
       const relPath = path.replace("slides/", "slides/_rels/") + ".rels";
       const relXml = zip.file(relPath) ? await zip.file(relPath)!.async("text") : "";
       const rels = new Map<string,string>();
@@ -134,15 +189,16 @@ async function extractSections(file: File): Promise<Section[]> {
         if (image) images.push(image);
         if (images.length >= 12) break;
       }
-      if (text || images.length) sections.push({ text: text || "Slide contains embedded images; OCR is not available.", location: "Slide " + slide, slide, images });
+      if (text || images.length) sections.push({ text: text || "Slide contains embedded images; OCR is not available.", lines, location: "Slide " + slide, slide, images });
     }
     return sections;
   }
   if (ext === "docx") {
     const buffer = await file.arrayBuffer();
-    const result = await mammoth.extractRawText({ arrayBuffer: buffer });
-    const text = clean(result.value);
     const zip = await JSZip.loadAsync(buffer);
+    const documentXml = zip.file("word/document.xml") ? await zip.file("word/document.xml")!.async("text") : "";
+    const lines = richLinesFromXml(documentXml, "word");
+    const text = clean(lines.map((line) => line.runs.map((run) => run.text).join("")).join("\n"));
     const mediaFiles = Object.keys(zip.files).filter((name) => /^word\/media\//i.test(name) && !zip.files[name].dir);
     const images: ImageAsset[] = [];
     for (const mediaPath of mediaFiles) {
@@ -150,24 +206,24 @@ async function extractSections(file: File): Promise<Section[]> {
       if (image) images.push(image);
       if (images.length >= 20) break;
     }
-    return text || images.length ? [{ text: text || "Document contains embedded images; OCR is not available.", location: "Document body", section: "Document body", images }] : [];
+    return text || images.length ? [{ text: text || "Document contains embedded images; OCR is not available.", lines, location: "Document body", section: "Document body", images }] : [];
   }
   if (["xlsx","xls","csv"].includes(ext)) {
     const workbook = XLSX.read(await file.arrayBuffer(), { type: "array", cellDates: true });
-    return workbook.SheetNames.map((name) => ({
-      text: clean(XLSX.utils.sheet_to_csv(workbook.Sheets[name], { blankrows: false })),
-      location: "Sheet: " + name, section: name
-    })).filter((section) => section.text);
+    return workbook.SheetNames.map((name) => {
+      const text = clean(XLSX.utils.sheet_to_csv(workbook.Sheets[name], { blankrows: false }));
+      return { text, lines: text.split(/\\r?\\n/).map((line) => ({ runs: [{ text: line }] })), location: "Sheet: " + name, section: name };
+    }).filter((section) => section.text);
   }
   if (["txt","md"].includes(ext)) {
     const text = clean(await file.text());
-    return text ? [{ text, location: "Text", section: "Text" }] : [];
+    return text ? [{ text, lines: text.split(/\r?\n/).map((line) => ({ runs: [{ text: line }] })), location: "Text", section: "Text" }] : [];
   }
   if (["html","htm"].includes(ext)) {
     const parsed = new DOMParser().parseFromString(await file.text(), "text/html");
     parsed.querySelectorAll("script,style,noscript").forEach((node) => node.remove());
     const text = clean(parsed.body.textContent || "");
-    return text ? [{ text, location: "HTML content", section: "HTML content" }] : [];
+    return text ? [{ text, lines: text.split(/\r?\n/).map((line) => ({ runs: [{ text: line }] })), location: "HTML content", section: "HTML content" }] : [];
   }
   throw new Error("This file type is not supported for browser-based extraction.");
 }
@@ -233,7 +289,7 @@ export default function Home() {
       const total = sections.reduce((sum, section) => sum + section.text.length, 0);
       const imageBytes = sections.reduce((sum, section) => sum + (section.images || []).reduce((n, image) => n + image.data_uri.length, 0), 0);
       if (!sections.length || total > 500_000) throw new Error("No usable content was found, or extracted text exceeds the 500,000-character indexing limit.");
-      if (imageBytes > 850_000) throw new Error("Compressed images exceed the 850 KB per-document storage limit. Reduce the number or size of images and retry.");
+      if (imageBytes > 1_700_000) throw new Error("Embedded images exceed the 1.7 MB per-document storage budget after compression. Split the source document or remove a few images.");
       stage = "Saving document details to D1";
       setMessage("Saving document details; the original file stays on your device…");
       const checksum = await checksumFile(file);
@@ -427,7 +483,7 @@ export default function Home() {
           {filtered.length === 0 && <div className="empty">No documents found.</div>}
         </div>
       </section>
-      {previewDocument && <div className="previewBackdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPreviewDocument(null); }}><section className="previewDialog" role="dialog" aria-modal="true" aria-label={"Preview " + previewDocument.file_name}><header className="previewHeader"><div className="previewHeading"><span className="previewKicker">DOCUMENT PREVIEW</span><h2>{previewDocument.file_name}</h2><span className="muted small">{previewDocument.collection} · {formatBytes(previewDocument.file_size_bytes)}</span></div><button type="button" className="previewClose" onClick={() => setPreviewDocument(null)} aria-label="Close preview">×</button></header><div className="previewBody">{previewBusy ? <div className="empty">Loading document content…</div> : previewError ? <div className="notice">{previewError}</div> : previewSections.length ? previewSections.map((section, index) => <article className="previewSection" key={index}><div className="previewLocation">{section.location}</div><p>{section.text}</p>{section.images?.map((image, imageIndex) => <img className="previewImage" key={imageIndex} src={image.data_uri} alt={image.alt} loading="lazy" />)}</article>) : <div className="empty">No extracted text is available for this document. Re-upload it to extract and index its contents.</div>}</div></section></div>}
+      {previewDocument && <div className="previewBackdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPreviewDocument(null); }}><section className="previewDialog" role="dialog" aria-modal="true" aria-label={"Preview " + previewDocument.file_name}><header className="previewHeader"><div className="previewHeading"><span className="previewKicker">DOCUMENT PREVIEW</span><h2>{previewDocument.file_name}</h2><span className="muted small">{previewDocument.collection} · {formatBytes(previewDocument.file_size_bytes)}</span></div><button type="button" className="previewClose" onClick={() => setPreviewDocument(null)} aria-label="Close preview">×</button></header><div className="previewBody">{previewBusy ? <div className="empty">Loading document content…</div> : previewError ? <div className="notice">{previewError}</div> : previewSections.length ? previewSections.map((section, index) => <article className="previewSection" key={index}><div className="previewLocation">{section.location}</div>{section.lines?.length ? <div className="previewRichText">{section.lines.map((line, lineIndex) => <div className="previewLine" key={lineIndex}>{line.runs.map((run, runIndex) => <span key={runIndex} style={{fontWeight:run.bold?700:undefined,fontStyle:run.italic?"italic":undefined,textDecoration:run.underline?"underline":undefined,fontSize:run.fontSize?run.fontSize+"pt":undefined,fontFamily:run.fontFamily,color:run.color}}>{run.text}</span>)}</div>)}</div> : <p>{section.text}</p>}{section.images?.map((image, imageIndex) => <img className="previewImage" key={imageIndex} src={image.data_uri} alt={image.alt} loading="lazy" />)}</article>) : <div className="empty">No extracted text is available for this document. Re-upload it to extract and index its contents.</div>}</div></section></div>}
       <footer className="footer"><span>ContextForge · Original files stay on your device; indexed text is stored in D1.</span><a href="/mcp" target="_blank" rel="noreferrer">MCP endpoint ↗</a></footer>
     </main>
   );

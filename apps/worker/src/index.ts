@@ -12,7 +12,9 @@ interface Env {
   MAX_UPLOAD_MB?: string;
 }
 type ImageAsset = { data_uri: string; mime_type: string; alt: string };
-type Section = { text: string; location: string; page?: number; slide?: number; section?: string; images?: ImageAsset[] };
+type RichRun = { text: string; bold?: boolean; italic?: boolean; underline?: boolean; fontSize?: number; fontFamily?: string; color?: string };
+type RichLine = { runs: RichRun[] };
+type Section = { text: string; location: string; page?: number; slide?: number; section?: string; images?: ImageAsset[]; lines?: RichLine[] };
 type DuplicateStrategy = "merge" | "replace";
 type Chunk = { id: string; document_id: string; job_id: string; chunk_index: number; content: string; location_label: string; page_number: number | null; slide_number: number | null; section_title: string | null; citation: string };
 const allowed = new Set(["pdf","pptx","docx","txt","md","html","htm","csv","xls","xlsx","jpg","jpeg","png","webp","gif"]);
@@ -147,12 +149,13 @@ async function indexSections(env:Env,id:string,sections:Section[]) {
     page:Number.isInteger(s.page)?s.page:undefined,
     slide:Number.isInteger(s.slide)?s.slide:undefined,
     section:typeof s.section==="string"?s.section.slice(0,200):undefined,
-    images:Array.isArray(s.images)?s.images.slice(0,20).filter((image)=>image&&typeof image.data_uri==="string"&&/^data:image\/(jpeg|png|webp|gif);base64,/i.test(image.data_uri)&&image.data_uri.length<=210_000).map((image)=>({data_uri:image.data_uri,mime_type:"image/jpeg",alt:typeof image.alt==="string"?image.alt.slice(0,200):"Document image"})):undefined
+    images:Array.isArray(s.images)?s.images.slice(0,20).filter((image)=>image&&typeof image.data_uri==="string"&&/^data:image\/(jpeg|png|webp|gif);base64,/i.test(image.data_uri)&&image.data_uri.length<=210_000).map((image)=>({data_uri:image.data_uri,mime_type:"image/jpeg",alt:typeof image.alt==="string"?image.alt.slice(0,200):"Document image"})):undefined,
+    lines:Array.isArray(s.lines)?s.lines.slice(0,20000).map((line)=>({runs:Array.isArray(line.runs)?line.runs.slice(0,500).filter((run)=>run&&typeof run.text==="string").map((run)=>({text:run.text.slice(0,20000),bold:Boolean(run.bold),italic:Boolean(run.italic),underline:Boolean(run.underline),fontSize:Number.isFinite(run.fontSize)?Math.min(200,Math.max(1,run.fontSize)):undefined,fontFamily:typeof run.fontFamily==="string"?run.fontFamily.slice(0,100):undefined,color:typeof run.color==="string"&&/^#[0-9a-f]{6}$/i.test(run.color)?run.color:undefined})):[]})).filter((line)=>line.runs.length):undefined
   })).filter(s=>s.text || s.images?.length);
   const total=normalized.reduce((n,s)=>n+s.text.length,0);
   const imageBytes=normalized.reduce((n,s)=>n+(s.images||[]).reduce((m,image)=>m+image.data_uri.length,0),0);
   if(!normalized.length||total>500_000) throw new Error("Extracted text is empty or exceeds the 500,000-character indexing limit.");
-  if(imageBytes>850_000) throw new Error("Compressed images exceed the 850 KB per-document D1 storage limit.");
+  if(imageBytes>1_700_000) throw new Error("Embedded images exceed the 1.7 MB per-document D1 storage budget.");
   if(sections.some((section)=>section.images?.some((image)=>image.data_uri.length>210_000))) throw new Error("An image exceeds the 150 KB compressed image limit.");
   const job=crypto.randomUUID();
   const chunks=makeChunks(normalized,id,job,doc.title);
