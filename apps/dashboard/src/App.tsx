@@ -9,6 +9,7 @@ import * as XLSX from "xlsx";
 (pdfjsLib as typeof pdfjsLib & { GlobalWorkerOptions: { workerSrc: string } }).GlobalWorkerOptions.workerSrc = pdfWorker;
 
 type Section = { text: string; location: string; page?: number; slide?: number; section?: string };
+type CollectionRow = { id: string; name: string; description?: string | null; created_at?: string };
 type DocumentRow = {
   id: string; title: string; file_name: string; file_size_bytes: number;
   status: "uploaded" | "queued" | "processing" | "indexed" | "failed";
@@ -107,14 +108,22 @@ export default function Home() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
   const [password, setPassword] = useState("");
   const [documents, setDocuments] = useState<DocumentRow[]>([]);
+  const [collections, setCollections] = useState<CollectionRow[]>([]);
   const [file, setFile] = useState<File | null>(null);
-  const [collection, setCollection] = useState("Anesthesia");
+  const [collection, setCollection] = useState("Unsorted");
+  const [newCollection, setNewCollection] = useState("");
+  const [showCreateCollection, setShowCreateCollection] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [query, setQuery] = useState("");
   const [processingId, setProcessingId] = useState("");
   const [diagnostics, setDiagnostics] = useState<any>(null);
   const [diagnosticsBusy, setDiagnosticsBusy] = useState(false);
+
+  const loadCollections = useCallback(async () => {
+    const response = await fetch("/api/collections", { cache: "no-store" });
+    setCollections(await readJson<CollectionRow[]>(response));
+  }, []);
 
   const loadDocuments = useCallback(async () => {
     const response = await fetch("/api/documents", { cache: "no-store" });
@@ -126,18 +135,18 @@ export default function Home() {
     fetch("/api/session").then((response) => readJson<{ authenticated: boolean }>(response)).then(async (data) => {
       setAuthenticated(Boolean(data.authenticated));
       if (data.authenticated) {
-        try { await loadDocuments(); }
+        try { await Promise.all([loadDocuments(), loadCollections()]); }
         catch (error) { setMessage(error instanceof Error ? error.message : "Could not load documents."); }
       }
     }).catch((error) => { setMessage(error instanceof Error ? "Session check failed. " + error.message : "Session check failed."); setAuthenticated(false); });
-  }, [loadDocuments]);
+  }, [loadDocuments, loadCollections]);
 
   async function login(event: FormEvent) {
     event.preventDefault(); setBusy(true); setMessage("");
     try {
       const response = await fetch("/api/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password }) });
       await readJson<{ authenticated?: boolean }>(response);
-      setAuthenticated(true); setPassword(""); await loadDocuments();
+      setAuthenticated(true); setPassword(""); await Promise.all([loadDocuments(), loadCollections()]);
     } catch (error) { setMessage(error instanceof Error ? error.message : "Login failed."); }
     finally { setBusy(false); }
   }
@@ -167,7 +176,7 @@ export default function Home() {
       });
       const result = await readJson<{ chunks?: number }>(indexed);
       setMessage("Indexed " + file.name + " (" + result.chunks + " searchable passages).");
-      setFile(null); await loadDocuments();
+      setFile(null); await Promise.all([loadDocuments(), loadCollections()]);
     } catch (error) {
       setMessage(stage + " failed. " + (error instanceof Error ? error.message : "Unexpected upload or indexing error."));
       await loadDocuments().catch(() => undefined);
@@ -184,6 +193,21 @@ export default function Home() {
       setMessage(error instanceof Error ? error.message : "Indexing failed.");
       await loadDocuments().catch(() => undefined);
     } finally { setProcessingId(""); }
+  }
+
+  async function createCollection(event: FormEvent) {
+    event.preventDefault();
+    const name = newCollection.trim();
+    if (!name) return;
+    setBusy(true); setMessage("");
+    try {
+      const response = await fetch("/api/collections", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) });
+      const created = await readJson<CollectionRow>(response);
+      await loadCollections();
+      setCollection(created.name); setNewCollection(""); setShowCreateCollection(false);
+      setMessage("Collection created: " + created.name);
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not create collection."); }
+    finally { setBusy(false); }
   }
 
   async function runDiagnostics() {
@@ -223,39 +247,56 @@ export default function Home() {
   return (
     <main className="shell">
       <header className="topbar">
-        <div><div className="brand">◈ ContextForge</div><p className="muted small">Your source-grounded study library</p></div>
-        <button className="secondary" onClick={logout}>Sign out</button>
+        <div className="brand">◈ ContextForge</div>
+        <button className="secondary logoutButton" onClick={logout}>Logout</button>
       </header>
-      <section className="hero">
-        <p className="eyebrow">KNOWLEDGE WORKSPACE</p><h1>Your materials.<br/>Ready for retrieval.</h1>
-        <p className="muted">Extract text locally in your browser, keep original files on your device, and search indexed passages through MCP.</p>
-      </section>
-      <section className="panel">
-        <div className="sectionHead"><div><p className="eyebrow">ADD MATERIAL</p><h2>Add study material</h2></div><span className="tag">D1-only storage</span></div>
+      <section className="panel addPanel">
         <form onSubmit={upload} className="uploadGrid">
           <label className="filePicker">
             <span>{file ? file.name : "Choose a PDF, PPTX, DOCX, spreadsheet or text file"}</span>
             <input type="file" accept=".pdf,.pptx,.docx,.xlsx,.xls,.csv,.txt,.md,.html,.htm" onChange={(event) => setFile(event.target.files?.[0] || null)} />
           </label>
-          <input aria-label="Collection" value={collection} onChange={(event) => setCollection(event.target.value)} placeholder="Collection" />
-          <button disabled={busy || !file}>{busy ? "Working…" : "Extract and index"}</button>
+          <select aria-label="Collection" value={collection} onChange={(event) => setCollection(event.target.value)}>{collections.map((item) => <option key={item.id} value={item.name}>{item.name}</option>)}</select>
+          <button disabled={busy || !file || !collections.length}>{busy ? "Working…" : "Extract and index"}</button>
         </form>
         <p className="small muted">Maximum local file size: 25 MB; extracted text limit: 500,000 characters. The original file never leaves your device. Only extracted text and document details are sent to the server. Extraction runs in your browser; scanned PDFs require OCR and are not indexed by this version.</p>
       </section>
       {message && <section className="notice" aria-live="polite"><strong>Upload &amp; indexing status</strong><p>{message}</p></section>}
       <section className="librarySection">
-        <div className="sectionHead"><div><p className="eyebrow">LIBRARY</p><h2>Study documents <span className="count">{documents.length}</span></h2></div><div className="toolbar"><button className="secondary" onClick={() => loadDocuments().catch((error) => setMessage(error.message))}>Refresh</button><button className="secondary" disabled={diagnosticsBusy} onClick={runDiagnostics}>{diagnosticsBusy ? "Checking…" : "Run diagnostics"}</button></div></div>
+        <div className="libraryToolbar">
+          <div className="toolbar">
+            <button className="secondary" onClick={() => setShowCreateCollection((value) => !value)}>Create collection</button>
+            <button className="secondary" onClick={() => Promise.all([loadDocuments(), loadCollections()]).catch((error) => setMessage(error.message))}>Refresh</button>
+            <button className="secondary" disabled={diagnosticsBusy} onClick={runDiagnostics}>{diagnosticsBusy ? "Checking…" : "Run diagnostics"}</button>
+          </div>
+        </div>
+        {showCreateCollection && <form className="createCollection" onSubmit={createCollection}>
+          <input aria-label="New collection name" value={newCollection} onChange={(event) => setNewCollection(event.target.value)} placeholder="New collection name" maxLength={100} required />
+          <button disabled={busy || !newCollection.trim()}>{busy ? "Creating…" : "Create"}</button>
+          <button type="button" className="secondary" onClick={() => { setShowCreateCollection(false); setNewCollection(""); }}>Cancel</button>
+        </form>}
         {diagnostics && <section className={"diagnostics " + (diagnostics.status === "ok" ? "healthy" : "degraded")} aria-live="polite"><strong>System diagnostics: {diagnostics.status || "error"}</strong><p>{diagnostics.action || "Diagnostic check completed."}</p>{diagnostics.missing_tables?.length > 0 && <p>Missing tables: {diagnostics.missing_tables.join(", ")}</p>}{diagnostics.present_tables && <p>Detected tables: {diagnostics.present_tables.join(", ")}</p>}{diagnostics.request_id && <p>Request ID: {diagnostics.request_id}</p>}</section>}
         <input className="searchInput" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter by title, collection or status…" />
-        <div className="documentList">
-          {filtered.length === 0 && <div className="empty">No documents found. Upload your first study material above.</div>}
-          {filtered.map((doc) => (
-            <article className="documentRow" key={doc.id}>
-              <div className="fileIcon">▤</div>
-              <div className="documentInfo"><strong>{doc.title}</strong><span className="muted small">{doc.file_name} · {formatBytes(doc.file_size_bytes)} · {doc.collection}</span>{doc.error_message && <span className="errorText">{doc.error_message}</span>}</div>
-              <div className="documentActions">{doc.status !== "indexed" && doc.status !== "processing" && <button className="miniButton" disabled={processingId === doc.id || busy} onClick={() => processDocument(doc.id)}>{processingId === doc.id ? "Indexing…" : "Index now"}</button>}<span className={"status " + doc.status}>{doc.status}</span></div>
-            </article>
-          ))}
+        <div className="collectionGroups">
+          {collections.map((item) => {
+            const items = filtered.filter((doc) => doc.collection === item.name);
+            if (!items.length) return null;
+            return <details className="collectionGroup" key={item.id} open>
+              <summary><span>{item.name}</span><span className="count">{items.length}</span></summary>
+              <div className="documentList">{items.map((doc) => (
+                <article className="documentRow" key={doc.id}>
+                  <div className="fileIcon">▤</div>
+                  <div className="documentInfo"><strong>{doc.title}</strong><span className="muted small">{doc.file_name} · {formatBytes(doc.file_size_bytes)}</span>{doc.error_message && <span className="errorText">{doc.error_message}</span>}</div>
+                  <div className="documentActions">{doc.status !== "indexed" && doc.status !== "processing" && <button className="miniButton" disabled={processingId === doc.id || busy} onClick={() => processDocument(doc.id)}>{processingId === doc.id ? "Indexing…" : "Index now"}</button>}<span className={"status " + doc.status}>{doc.status}</span></div>
+                </article>
+              ))}</div>
+            </details>;
+          })}
+          {filtered.some((doc) => !collections.some((item) => item.name === doc.collection)) && <details className="collectionGroup" open>
+            <summary><span>Other</span><span className="count">{filtered.filter((doc) => !collections.some((item) => item.name === doc.collection)).length}</span></summary>
+            <div className="documentList">{filtered.filter((doc) => !collections.some((item) => item.name === doc.collection)).map((doc) => <article className="documentRow" key={doc.id}><div className="fileIcon">▤</div><div className="documentInfo"><strong>{doc.title}</strong><span className="muted small">{doc.file_name} · {formatBytes(doc.file_size_bytes)} · {doc.collection}</span></div><span className={"status " + doc.status}>{doc.status}</span></article>)}</div>
+          </details>}
+          {filtered.length === 0 && <div className="empty">No documents found.</div>}
         </div>
       </section>
       <footer className="footer">ContextForge MCP · Original files stay on your device; only extracted text and document details are stored in D1. Search uses D1 full-text indexing.</footer>
