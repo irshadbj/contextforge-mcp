@@ -30,7 +30,8 @@ Cloudflare Free plan quotas and policies can change. Check current Workers and D
 | DOCX | Document text and embedded images |
 | XLSX / XLS / CSV | Worksheet and table text |
 | TXT / Markdown | Plain text |
-| HTML | Visible page text |\n| JPG / JPEG / PNG / WEBP / GIF | Compressed image attachment and preview; OCR is not included |
+| HTML | Visible page text |
+| JPG / JPEG / PNG / WEBP / GIF | Compressed image attachment and preview; OCR is not included |
 | Scanned PDFs | Not included; OCR is required |
 | Legacy DOC / PPT | Convert to DOCX / PPTX first |
 
