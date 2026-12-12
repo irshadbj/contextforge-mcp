@@ -66,7 +66,7 @@ Before using the application, create its database tables.
 3. Open `apps/worker/migrations/0001_initial.sql` in the GitHub repository, copy the complete SQL contents into the D1 Console, and execute it.
 4. Repeat with `apps/worker/migrations/0002_oauth.sql` to create the OAuth client, authorization-code, and token tables.
 5. Run `apps/worker/migrations/0003_checksums.sql` to add unique SHA-256 document checksums and persist OAuth permission scopes.
-6. Confirm that the library tables, the `documents.checksum` column, and the `scope` columns on `oauth_codes` and `oauth_tokens` exist.
+6. Run `apps/worker/migrations/0004_google_drive.sql` to create the optional Google Drive connection, selected-source, and sync-state tables.\n7. Confirm that the library tables, the `documents.checksum` column, the `scope` columns on `oauth_codes` and `oauth_tokens`, and the Google Drive tables exist.
 
 Apply every migration in numerical order. Do not skip a migration or execute `0003_checksums.sql` before `0001_initial.sql` and `0002_oauth.sql`.
 
@@ -116,7 +116,7 @@ Current limits:
 
 ## 6. Configure optional Google Drive access
 
-Follow [Google Drive integration](GOOGLE_DRIVE.md) to create a Google Cloud OAuth web client, enable the Drive API and Picker, add the exact `/drive/callback` redirect URI, and set the four Google Worker secrets. Apply migration `0004_google_drive.sql` before using the Drive panel. The dashboard then offers selected-file/folder selection. The six-hour Cron Trigger checks the Drive Changes API and marks changed sources as stale; refresh/re-index the marked items from the dashboard. The scheduled check does not run browser-based PDF/Office extraction while the browser is closed.
+Follow [Google Drive integration](GOOGLE_DRIVE.md) only when you are ready to enable Drive. Google Drive is optional: if its five configuration values are absent or incomplete, the Drive panel remains disabled and the scheduled job exits without querying Drive tables. Local upload, indexing, and MCP search continue to work. Apply migration `0004_google_drive.sql` before enabling Drive. The dashboard then offers selected-file/folder selection. The six-hour Cron Trigger checks the Drive Changes API and marks changed sources as stale; refresh/re-index the marked items from the dashboard. The scheduled check does not run browser-based PDF/Office extraction while the browser is closed.
 
 ## 7. Connect an MCP client
 
@@ -166,7 +166,7 @@ Do not commit database IDs, API keys, passwords, session secrets, `.dev.vars`, o
 
 - Each deployment is a private, single-administrator instance. Do not share administrator credentials.
 - Search is keyword-based, not semantic.
-- OCR for scanned PDFs and images is not included. Compressed images are stored in D1 within the extracted-content JSON, with a maximum of 150 KB per image and 850 KB of image data per document. Large image-heavy documents may exceed this limit; reduce image count or source resolution and retry.
+- OCR for scanned PDFs and images is not included. Compressed images are stored in D1 within the extracted-content JSON, with a maximum of 150 KB per image and 1.7 MB of image data per document. Large image-heavy documents may exceed this limit; reduce image count or source resolution and retry.
 - Browser extraction depends on the user's available memory and browser performance.
 - Test Urdu and other non-Latin scripts with your own materials before relying on large multilingual collections.
 - Cloudflare Free quotas are limited. Review current [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) and [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/); usage beyond included allowances may incur charges.
