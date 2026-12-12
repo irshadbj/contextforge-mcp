@@ -15,15 +15,28 @@ type DocumentRow = {
   collection: string; error_message?: string | null; created_at: string;
 };
 
-async function readJson<T = any>(response: Response): Promise<T> {
+type ApiError = { code?: string; message?: string; category?: string; retryable?: boolean; request_id?: string; action?: string };
+function describeApiError(value: unknown, status: number, requestId?: string) {
+  const detail = value && typeof value === "object" ? value as ApiError : {};
+  const message = typeof value === "string" ? value : detail.message || "The server could not complete the request.";
+  const parts = [message, detail.code ? "Code: " + detail.code : "HTTP " + status];
+  if (detail.action) parts.push("Next step: " + detail.action);
+  const id = detail.request_id || requestId;
+  if (id) parts.push("Request ID: " + id);
+  return parts.join("\\n");
+}
+async function readJson<T = any>(response: Response, allowError = false): Promise<T> {
+  const requestId = response.headers.get("x-request-id") || undefined;
   const contentType = response.headers.get("content-type") || "";
   if (!contentType.toLowerCase().includes("application/json")) {
     const detail = response.status === 1101
       ? "Cloudflare reports that the Worker threw an exception."
-      : "The request reached a route that returned a web page instead of API data.";
-    throw new Error(detail + " (HTTP " + response.status + "). Confirm that the latest ContextForge Worker is deployed to the contextforge-mcp service, then check Workers Logs.");
+      : "The server returned a web page instead of the expected JSON API response.";
+    throw new Error(detail + " (HTTP " + response.status + "). Check that the latest Worker is deployed and inspect Cloudflare Workers Logs." + (requestId ? "\\nRequest ID: " + requestId : ""));
   }
-  return response.json() as Promise<T>;
+  const data = await response.json() as T & { error?: string | ApiError };
+  if (!response.ok && !allowError) throw new Error(describeApiError(data.error, response.status, requestId));
+  return data;
 }
 function formatBytes(bytes: number) {
   if (bytes < 1024) return bytes + " B";
@@ -99,12 +112,11 @@ export default function Home() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [query, setQuery] = useState("");
-  const [processingId, setProcessingId] = useState("");
+  const [processingId, setProcessingId] = useState("");\n  const [diagnostics, setDiagnostics] = useState<any>(null);\n  const [diagnosticsBusy, setDiagnosticsBusy] = useState(false);
 
   const loadDocuments = useCallback(async () => {
     const response = await fetch("/api/documents", { cache: "no-store" });
     if (response.status === 401) { setAuthenticated(false); return; }
-    if (!response.ok) throw new Error(await response.text());
     setDocuments(await readJson<DocumentRow[]>(response));
   }, []);
 
@@ -173,6 +185,17 @@ export default function Home() {
     } finally { setProcessingId(""); }
   }
 
+  async function runDiagnostics() {
+    setDiagnosticsBusy(true);
+    setDiagnostics(null);
+    try {
+      const response = await fetch("/api/diagnostics", { cache: "no-store" });
+      setDiagnostics(await readJson<any>(response, true));
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Diagnostics could not be completed.");
+    } finally { setDiagnosticsBusy(false); }
+  }
+
   async function logout() {
     await fetch("/api/session", { method: "DELETE" }); setAuthenticated(false); setDocuments([]);
   }
@@ -220,7 +243,8 @@ export default function Home() {
       </section>
       {message && <section className="notice" aria-live="polite"><strong>Upload &amp; indexing status</strong><p>{message}</p></section>}
       <section className="librarySection">
-        <div className="sectionHead"><div><p className="eyebrow">LIBRARY</p><h2>Study documents <span className="count">{documents.length}</span></h2></div><button className="secondary" onClick={() => loadDocuments().catch((error) => setMessage(error.message))}>Refresh</button></div>
+        <div className="sectionHead"><div><p className="eyebrow">LIBRARY</p><h2>Study documents <span className="count">{documents.length}</span></h2></div><div className="toolbar"><button className="secondary" onClick={() => loadDocuments().catch((error) => setMessage(error.message))}>Refresh</button><button className="secondary" disabled={diagnosticsBusy} onClick={runDiagnostics}>{diagnosticsBusy ? "Checking…" : "Run diagnostics"}</button></div></div>
+        {diagnostics && <section className={"diagnostics " + (diagnostics.status === "ok" ? "healthy" : "degraded")} aria-live="polite"><strong>System diagnostics: {diagnostics.status || "error"}</strong><p>{diagnostics.action || "Diagnostic check completed."}</p>{diagnostics.missing_tables?.length > 0 && <p>Missing tables: {diagnostics.missing_tables.join(", ")}</p>}{diagnostics.present_tables && <p>Detected tables: {diagnostics.present_tables.join(", ")}</p>}{diagnostics.request_id && <p>Request ID: {diagnostics.request_id}</p>}</section>}
         <input className="searchInput" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter by title, collection or status…" />
         <div className="documentList">
           {filtered.length === 0 && <div className="empty">No documents found. Upload your first study material above.</div>}
