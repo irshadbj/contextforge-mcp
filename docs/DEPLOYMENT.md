@@ -1,126 +1,101 @@
-# Deploy ContextForge on Cloudflare Free
+# Deploy ContextForge with Cloudflare Workers Builds
 
-This guide helps you deploy your own private ContextForge study library using Cloudflare Workers and D1. The project is designed for Cloudflare's Free plan, subject to the current account quotas and limits.
+This guide deploys your own private ContextForge study library from GitHub using Cloudflare Workers Builds. After the initial setup, pushes to your production branch can automatically build and deploy the application.
 
-You will need a Cloudflare account, Node.js 20.19 or newer, pnpm, and a computer on which you can run the deployment commands.
+ContextForge uses Cloudflare Workers and D1. It is designed for the Cloudflare Free plan within the applicable account quotas.
 
 ## What you are deploying
 
-- **Workers** serves the dashboard, API, and MCP endpoint.
-- **D1** stores document metadata, extracted passages, and the full-text search index.
+- **Workers** serves the dashboard, application API, and MCP endpoint.
+- **D1** stores collections, document metadata, extracted text passages, and the FTS5 search index.
+- **Workers Builds** connects your GitHub repository to Cloudflare and handles automatic builds and deployments.
 
-Document extraction takes place in the browser. ContextForge does not use Vectorize, Workers AI, Queues, or a paid Worker CPU allowance. Search is full-text keyword search, not semantic search.
+Document extraction takes place in each user's browser. Original files are not uploaded; only extracted text and document metadata are sent to the Worker and stored in D1. Search uses D1 FTS5 keyword matching, not vector or semantic search.
 
-Cloudflare's Free plan includes quotas rather than unlimited usage. Current allowances and overage policies can change. Review the [Cloudflare Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) and [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/) before deploying.
+## 1. Create the D1 database
 
-## 1. Prepare the project
-
-1. Create or sign in to your Cloudflare account.
-2. Install Node.js 20.19 or newer.
-3. Enable pnpm with `corepack enable`.
-4. Download or clone this repository.
-5. Open a terminal in the repository's root folder.
-
-Install dependencies:
-
-```bash
-corepack enable
-pnpm install
-```
-
-## 2. Create a D1 database
-
-1. Open the [Cloudflare dashboard](https://dash.cloudflare.com/).
-2. Go to **Workers & Pages → D1 SQL Database**.
+1. Sign in to the [Cloudflare dashboard](https://dash.cloudflare.com/).
+2. Open **Workers & Pages → D1 SQL Database**.
 3. Create a database named `contextforge-db`.
-4. Copy the database ID shown by Cloudflare.
-5. Open `apps/worker/wrangler.toml`.
-6. Replace only the `REPLACE_WITH_D1_DATABASE_ID` placeholder with your own database ID.
+4. Copy its database ID.
+5. Keep the ID private. Do not commit your personal database ID to this public repository.
 
-Example configuration:
+The repository's `apps/worker/wrangler.toml` contains a placeholder:
 
 ```toml
 [[d1_databases]]
 binding = "DB"
 database_name = "contextforge-db"
-database_id = "YOUR_D1_DATABASE_ID"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
 migrations_dir = "migrations"
 ```
 
-Every deployment must use its own D1 database ID. Do not commit your real ID to a public fork; keep deployment-specific configuration private.
+For a public repository, do not replace the placeholder in a public commit with your personal ID. Instead, create a private deployment branch or private fork and put your database ID in that deployment's `wrangler.toml`. The Worker name in the Cloudflare dashboard must be `contextforge`, matching the `name` in `apps/worker/wrangler.toml`.
 
-D1 stores collections, document records, extracted text, and the FTS5 index.
+## 2. Connect GitHub using Workers Builds
 
-## 3. Configure Worker secrets
+1. In Cloudflare, open **Workers & Pages**.
+2. Select **Create application**, then choose **GitHub**. If you already created the Worker, open it instead.
+3. Authorize Cloudflare to access GitHub if prompted.
+4. Select the repository `irshadbj/contextforge-mcp` (or your own fork).
+5. Select the production branch `main`.
+6. Configure the build settings exactly as shown below.
 
-ContextForge needs three separate secrets:
+| Setting | Value |
+|---|---|
+| Worker name | `contextforge` |
+| Root directory | `.` (repository root) |
+| Production branch | `main` |
+| Build command | Leave empty |
+| Deploy command | `pnpm run deploy` |
+| Preview builds | Disabled initially |
 
-| Secret | Purpose |
+**Important:** Do not use the default `npx wrangler deploy` command. This is a pnpm workspace. Wrangler is installed in `apps/worker`, and the root `pnpm run deploy` script first builds the dashboard and then deploys the Worker from the correct workspace.
+
+7. Save the configuration and start the first deployment.
+8. Wait for the build and deployment to complete. Cloudflare will provide a `workers.dev` URL for the Worker.
+
+Workers Builds installs the project's dependencies and runs the configured deployment command. It uses the Wrangler version declared by the project.
+
+## 3. Apply the D1 migration
+
+Before using the application, create its database tables.
+
+1. In the Cloudflare dashboard, open **D1 SQL Database** and select `contextforge-db`.
+2. Open the database's **Console**.
+3. Open `apps/worker/migrations/0001_initial.sql` in the GitHub repository.
+4. Copy the complete SQL file contents into the D1 Console and execute the query.
+5. Confirm that the tables were created, including `collections`, `documents`, `knowledge_chunks`, and `knowledge_chunks_fts`.
+
+The migration creates the initial schema and the default `Unsorted` collection. Apply any future migration files in numerical order before relying on features that require them.
+
+## 4. Add the Worker secrets
+
+After the first successful deployment:
+
+1. Open **Workers & Pages → contextforge**.
+2. Select **Settings → Variables and Secrets**.
+3. Add each of the following as a **Secret**, not a plain-text variable.
+
+| Secret name | Purpose |
 |---|---|
 | `ADMIN_API_KEY` | Bearer token used by MCP clients. |
 | `DASHBOARD_PASSWORD` | Password used to sign in to the dashboard. |
 | `SESSION_SECRET` | Secret used to sign dashboard login sessions. |
 
-Generate three different, long, random values. Do not reuse your Cloudflare password or another account password.
+Generate three different, long, random values. Do not reuse your Cloudflare password or another account password. Save the secrets and deploy the updated Worker if Cloudflare requests it.
 
-### Option A — Cloudflare dashboard
+These are **runtime Worker secrets**. They belong under the Worker’s **Variables and Secrets** settings, not under Workers Builds' build-time variables.
 
-1. Open **Workers & Pages** and select the Worker named `contextforge` after its first deployment.
-2. Open **Settings → Variables and Secrets**.
-3. Add each name above as a **Secret** and enter its unique value.
-4. Save and deploy the updated Worker.
+## 5. Open and sign in to the dashboard
 
-### Option B — Add all secrets from an environment file
-
-Create `apps/worker/.dev.vars` with this content, replacing every placeholder:
-
-```dotenv
-ADMIN_API_KEY="REPLACE_WITH_A_LONG_RANDOM_API_KEY"
-DASHBOARD_PASSWORD="REPLACE_WITH_A_STRONG_DASHBOARD_PASSWORD"
-SESSION_SECRET="REPLACE_WITH_A_DIFFERENT_LONG_RANDOM_SECRET"
-```
-
-Upload the secrets:
-
-```bash
-pnpm --dir apps/worker exec wrangler secret bulk .dev.vars
-```
-
-Keep `.dev.vars` private. Never commit it. The same file can be used for local development.
-
-## 4. Apply the D1 migration
-
-From the repository root, run:
-
-```bash
-pnpm db:remote
-```
-
-This creates the collections, document, chunk, and FTS5 tables. If Wrangler cannot find the database, verify that the database ID in `apps/worker/wrangler.toml` belongs to the Cloudflare account you are signed in to.
-
-## 5. Build and deploy
-
-Run:
-
-```bash
-pnpm run deploy
-```
-
-The command builds the dashboard and deploys it as Worker assets alongside the API and MCP endpoint. Cloudflare will show a URL similar to:
-
-```text
-https://contextforge.YOUR-SUBDOMAIN.workers.dev
-```
-
-## 6. Upload and index study materials
-
-1. Open your Worker URL in a browser.
-2. Sign in with your `DASHBOARD_PASSWORD`.
+1. Open the `workers.dev` URL shown by Cloudflare.
+2. Sign in using the value you set for `DASHBOARD_PASSWORD`.
 3. Choose a PDF, PPTX, DOCX, XLSX, XLS, CSV, TXT, Markdown, or HTML file.
-4. Choose a collection and select **Upload and index**.
+4. Choose a collection and select **Extract and index**.
 5. Keep the browser tab open until extraction and indexing finish.
 
-The browser extracts the text locally and sends only the extracted passages and file metadata to the Worker. The original file is never uploaded and remains on the user's device. Searchable text, document details, and citations are stored in D1. Keep a separate backup of your original files; ContextForge cannot restore or download them.
+The browser extracts text locally and sends only extracted passages, document details, and page/slide metadata to the Worker. The original file remains on the user's device. Keep a separate backup of every original file; ContextForge cannot restore or download original files.
 
 Current limits:
 - Original file size: 25 MB.
@@ -128,15 +103,9 @@ Current limits:
 - Scanned PDFs are not searchable because OCR is not included.
 - Legacy DOC/PPT files must be converted to DOCX/PPTX.
 
-Document statuses:
-- `uploaded` — document details saved; indexing has not completed.
-- `processing` — extracted text is being indexed.
-- `indexed` — passages are available for search.
-- `failed` — indexing failed; check the error shown in the dashboard.
+## 6. Connect an MCP client
 
-## 7. Connect an MCP client
-
-Use the endpoint:
+Use this endpoint:
 
 ```text
 https://YOUR-WORKER.workers.dev/mcp
@@ -148,31 +117,38 @@ Configure your MCP client with:
 - **Server URL:** `https://YOUR-WORKER.workers.dev/mcp`
 - **HTTP header:** `Authorization: Bearer YOUR_ADMIN_API_KEY`
 
-Replace the example hostname and key with your deployment's values.
+Replace the example hostname and key with your own deployment's values.
 
 Available MCP tools:
 - `search_knowledge` — full-text keyword search.
 - `get_study_context` — retrieve passages with page or slide citations.
 - `list_knowledge_documents` — list documents and their indexing status.
-- `get_document` — inspect one document.
+- `get_document` — inspect document metadata.
 - `list_collections` — list collections.
 - `process_document` — re-index a document from its saved extracted text.
 
-## 8. Verify the deployment
+## 7. Verify the deployment
 
 | Address | Expected result |
 |---|---|
 | `https://YOUR-WORKER.workers.dev/` | ContextForge dashboard |
 | `https://YOUR-WORKER.workers.dev/health` | JSON status response |
-| `https://YOUR-WORKER.workers.dev/mcp` | Unauthorized response without the Bearer token |
+| `https://YOUR-WORKER.workers.dev/mcp` | Unauthorized response without a Bearer token |
 
-Upload a small text-based PDF or presentation, wait for the `indexed` status, and ask your MCP client a question that uses words found in the document. Confirm that the retrieved passages include the correct page or slide citations.
+Upload a small text-based PDF or presentation. Wait for its status to become `indexed`, then ask your MCP client a question using words found in that document. Confirm that the retrieved passages include the correct page or slide citations.
 
-## 9. Security and usage notes
+## 8. Automatic updates
 
-- Never publish `ADMIN_API_KEY`, `DASHBOARD_PASSWORD`, or `SESSION_SECRET`.
-- Do not commit `.dev.vars`, `.env`, or deployment-specific credentials.
+After Workers Builds is connected, pushes to `main` trigger the configured production build and deployment. Check the build log in **Workers & Pages → contextforge → Builds** if a deployment fails.
+
+Do not commit database IDs, API keys, passwords, session secrets, `.dev.vars`, or other private deployment configuration to the public repository.
+
+## 9. Security, limits, and backups
+
 - Each deployment is a private, single-administrator instance. Do not share administrator credentials.
-- Search uses exact full-text matching; it does not infer related concepts the way semantic search can.
-- Monitor Cloudflare Workers and D1 usage. Free quotas are limited and usage beyond included allowances may incur charges.
-- Back up D1 and keep separate copies of the original study files on your own devices.
+- Search is keyword-based, not semantic.
+- OCR for scanned PDFs and images is not included.
+- Browser extraction depends on the user's available memory and browser performance.
+- Test Urdu and other non-Latin scripts with your own materials before relying on large multilingual collections.
+- Cloudflare Free quotas are limited. Review current [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) and [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/); usage beyond included allowances may incur charges.
+- Back up D1 and keep separate copies of original study files on your own devices.
