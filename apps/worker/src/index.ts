@@ -1,5 +1,6 @@
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { handleOAuth, isOAuthPath, validateOAuthBearer } from "./oauth";
+import { handleDriveApi, handleDriveCallback, scheduledDriveSync } from "./google-drive";
 import * as z from "zod/v4";
 
 interface Env {
@@ -10,6 +11,10 @@ interface Env {
   SESSION_SECRET: string;
   APP_NAME?: string;
   MAX_UPLOAD_MB?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  GOOGLE_API_KEY?: string;
+  GOOGLE_TOKEN_ENCRYPTION_KEY?: string;
 }
 type ImageAsset = { data_uri: string; mime_type: string; alt: string };
 type RichRun = { text: string; bold?: boolean; italic?: boolean; underline?: boolean; fontSize?: number; fontFamily?: string; color?: string };
@@ -340,6 +345,7 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
   }
   if(path==="/api/session"&&request.method==="DELETE") return new Response(JSON.stringify({authenticated:false}),{headers:{"content-type":"application/json","set-cookie":sessionCookie("",0)}});
   if(!await session(request,env)) return errorResponse("Your session has expired or is not valid.",401,requestId,"AUTHENTICATION_REQUIRED","Sign in again, then repeat the operation.");
+  if(path.startsWith("/api/drive/")) return handleDriveApi(request,env,path);
   if(path==="/api/diagnostics"&&request.method==="GET") {
     const required=["collections","documents","knowledge_chunks","knowledge_chunks_fts","ingestion_jobs"];
     const rows=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','view') ORDER BY name").all<{name:string}>();
@@ -443,6 +449,7 @@ export default {
           if(!scope) response=new Response(JSON.stringify({error:{code:"AUTHENTICATION_REQUIRED",message:"A valid bearer token is required.",category:"authentication",retryable:false,request_id:requestId,action:"Complete OAuth authorization or configure the legacy API key."}}),{status:401,headers:{"content-type":"application/json","www-authenticate":'Bearer resource_metadata="'+url.origin+'/.well-known/oauth-protected-resource/mcp"'}});
           else response=await createMcpHandler(()=>createMcpServer(env,admin||scope.includes("contextforge.write"))).fetch(request);
         }
+      } else if(url.pathname==="/drive/callback"&&request.method==="GET") response=await handleDriveCallback(request,env);
       } else if(isOAuthPath(url.pathname)) response=await handleOAuth(request,env,url.pathname);
       else if(url.pathname.startsWith("/api/")) response=await api(request,env,url.pathname,requestId);
       else response=await env.ASSETS.fetch(request);
@@ -456,5 +463,8 @@ export default {
     headers.set("x-request-id",requestId);
     headers.set("x-content-type-options","nosniff");
     return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
+  },
+  async scheduled(_event:ScheduledController,env:Env,ctx:ExecutionContext) {
+    ctx.waitUntil(scheduledDriveSync(env).catch(error=>console.error(JSON.stringify({event:"google_drive_scheduled_sync_failed",message:error instanceof Error?error.message:"Unknown error"}))));
   }
 };
