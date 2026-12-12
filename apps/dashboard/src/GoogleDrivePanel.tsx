@@ -90,7 +90,8 @@ export default function GoogleDrivePanel({onFile,busy=false}:Props) {
       const match=disposition.match(/filename="([^"]+)"/i);
       const filename=match?.[1]||source.name;
       const selectedFile=new File([blob],filename,{type:blob.type||source.mime_type,lastModified:Date.now()});
-      (selectedFile as File & {driveFileId?:string}).driveFileId=source.drive_file_id;\n      onFile(selectedFile);
+      (selectedFile as File & {driveFileId?:string}).driveFileId=source.drive_file_id;
+      onFile(selectedFile);
       setMessage("File ready in the local upload form. Choose a collection and run Extract and index.");
     } catch(e) { setMessage(e instanceof Error?e.message:"Could not prepare the Drive file."); }
     finally { setWorking(false); }
