@@ -185,7 +185,7 @@ export async function handleDriveApi(request:Request,env:DriveEnv,path:string) {
       ?"files/"+encodeURIComponent(source.drive_file_id)+"/export?mimeType="+encodeURIComponent(native.mime)
       :"files/"+encodeURIComponent(source.drive_file_id)+"?alt=media";
     const file=await driveFetch(env,path);
-    const name=source.name.replace(/[\\r\\n"\\\\/]/g,"_")+(native?.ext||"");
+    const name=source.name.replaceAll("/","_").replaceAll("\\","_").replaceAll('"',"_").replaceAll("\r","_").replaceAll("\n","_")+(native?.ext||"");
     return new Response(file.body,{headers:{"content-type":native?.mime||source.mime_type,"content-disposition":'attachment; filename="'+name.replace(/"/g,"_")+'"',"cache-control":"no-store"}});
   }
   if(path==="/api/drive/disconnect"&&request.method==="POST") {
