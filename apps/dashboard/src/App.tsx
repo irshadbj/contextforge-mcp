@@ -114,6 +114,7 @@ export default function Home() {
   const [query, setQuery] = useState("");
   const [processingId, setProcessingId] = useState("");
   const [diagnostics, setDiagnostics] = useState<any>(null);
+  const [diagnosticsBusy, setDiagnosticsBusy] = useState(false);
 
   const loadDocuments = useCallback(async () => {
     const response = await fetch("/api/documents", { cache: "no-store" });
