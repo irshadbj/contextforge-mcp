@@ -142,6 +142,23 @@ export async function handleDriveApi(request:Request,env:DriveEnv,path:string) {
     }
     return json({checked:true,changed,deleted,stale_file_ids:staleIds,notice:"Changed files are marked for re-import. Refresh their content from the dashboard to update the index."});
   }
+  const downloadMatch=path.match(/^\\/api\\/drive\\/download\\/([A-Za-z0-9_-]{5,200})$/);
+  if(downloadMatch&&request.method==="GET") {
+    const source=await env.DB.prepare("SELECT drive_file_id,name,mime_type FROM google_drive_sources WHERE drive_file_id=? AND sync_status<>'missing'").bind(downloadMatch[1]).first<{drive_file_id:string;name:string;mime_type:string}>();
+    if(!source) return json({error:"Selected Google Drive file was not found or is no longer available."},404);
+    const exports:Record<string,{mime:string;ext:string}> = {
+      "application/vnd.google-apps.document":{mime:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",ext:".docx"},
+      "application/vnd.google-apps.spreadsheet":{mime:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",ext:".xlsx"},
+      "application/vnd.google-apps.presentation":{mime:"application/vnd.openxmlformats-officedocument.presentationml.presentation",ext:".pptx"}
+    };
+    const native=exports[source.mime_type];
+    const path=native
+      ?"files/"+encodeURIComponent(source.drive_file_id)+"/export?mimeType="+encodeURIComponent(native.mime)
+      :"files/"+encodeURIComponent(source.drive_file_id)+"?alt=media";
+    const file=await driveFetch(env,path);
+    const name=source.name.replace(/[\\r\\n"\\\\/]/g,"_")+(native?.ext||"");
+    return new Response(file.body,{headers:{"content-type":native?.mime||source.mime_type,"content-disposition":'attachment; filename="'+name.replace(/"/g,"_")+'"',"cache-control":"no-store"}});
+  }
   if(path==="/api/drive/disconnect"&&request.method==="POST") {
     const row=await connection(env);
     if(row) {
