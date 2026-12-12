@@ -285,6 +285,21 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
     const rows=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,error_message,created_at FROM documents ORDER BY created_at DESC LIMIT 100").all();
     return json(rows.results||[]);
   }
+  const documentContentMatch=path.match(/^\/api\/documents\/([0-9a-f-]{36})\/content$/i);
+  if(documentContentMatch&&request.method==="GET") {
+    const document=await env.DB.prepare("SELECT id,file_name,extracted_text,status FROM documents WHERE id=?").bind(documentContentMatch[1]).first<{id:string;file_name:string;extracted_text:string|null;status:string}>();
+    if(!document) return errorResponse("The requested document was not found.",404,requestId,"DOCUMENT_NOT_FOUND","Refresh the library and open an existing document.");
+    if(!document.extracted_text) return errorResponse("No extracted text is available for this document.",422,requestId,"DOCUMENT_TEXT_UNAVAILABLE","Re-upload the original file and run extraction again.");
+    let sections:Section[];
+    try {
+      const parsed=JSON.parse(document.extracted_text);
+      if(!Array.isArray(parsed)) throw new Error("Invalid saved document content.");
+      sections=parsed as Section[];
+    } catch(error) {
+      throw new Error("The saved extracted content could not be read. Re-upload this document to rebuild its preview.");
+    }
+    return json({document_id:document.id,file_name:document.file_name,status:document.status,sections});
+  }
   if(path==="/api/upload"&&request.method==="POST") return upload(request,env,requestId);
   if(path==="/api/index"&&request.method==="POST") {
     const body=await request.json().catch(()=>null) as {document_id?:string;sections?:Section[]}|null;
