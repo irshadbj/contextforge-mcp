@@ -21,7 +21,7 @@ const esc=(s:string)=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;
 async function client(env:OAuthEnv,id:string){return env.DB.prepare("SELECT client_id,client_secret,redirect_uris,token_endpoint_auth_method,client_name FROM oauth_clients WHERE client_id=?").bind(id).first<Client>()}
 function loginPage(c:string,hidden:Record<string,string>,error=""){
  const fields=Object.entries(hidden).map(([k,v])=>'<input type="hidden" name="'+esc(k)+'" value="'+esc(v)+'">').join("");
- const write=hidden.scope?.split(/\\s+/).includes("contextforge.write");
+ const write=hidden.scope?.split(/\s+/).includes("contextforge.write");
  const extra=write?'<p><label><input type="checkbox" name="approve_write" value="yes" required> Allow write access (create, upload, edit and delete)</label></p>':"";
  return new Response('<!doctype html><html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>ContextForge authorization</title><body style="font:16px system-ui;max-width:440px;margin:8vh auto;padding:24px"><h1>Authorize '+esc(c)+'</h1><p>This client requests access to your ContextForge study library.</p>'+(error?'<p style="color:#b42318">'+esc(error)+'</p>':"")+'<form method="post" action="/authorize">'+fields+'<label>Dashboard password</label><input name="password" type="password" required autocomplete="current-password" style="display:block;width:100%;padding:12px;margin:8px 0 18px"><label><input type="checkbox" name="approve" value="yes" required> Allow read access</label>'+extra+'<button style="display:block;padding:12px;margin-top:18px">Authorize</button></form></body></html>',{headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff"}});
 }
@@ -55,7 +55,7 @@ export async function handleOAuth(request:Request,env:OAuthEnv,path:string){
  }
  if(path==="/authorize"&&request.method==="GET"){
   const p=u.searchParams,c=await client(env,p.get("client_id")||""),redirect=p.get("redirect_uri")||"",challenge=p.get("code_challenge")||"",state=p.get("state")||"";
-  const requested=(p.get("scope")||"contextforge.read").trim().split(/\\s+/);
+  const requested=(p.get("scope")||"contextforge.read").trim().split(/\s+/);
   const scope=[...new Set(requested)].sort().join(" ");
   const registered=c?(JSON.parse(c.redirect_uris) as string[]):[];
   if(!c||!registered.some(x=>redirectMatches(x,redirect))||!validRedirect(redirect)||p.get("response_type")!=="code"||p.get("code_challenge_method")!=="S256"||!/^[A-Za-z0-9_-]{43,128}$/.test(challenge)||!state||!requested.includes("contextforge.read")||requested.some(x=>!["contextforge.read","contextforge.write"].includes(x))||p.get("resource")&&p.get("resource")!==resource)return json({error:"invalid_request"},400);
@@ -64,7 +64,7 @@ export async function handleOAuth(request:Request,env:OAuthEnv,path:string){
  if(path==="/authorize"&&request.method==="POST"){
   const p=await request.formData(),id=String(p.get("client_id")||""),c=await client(env,id),redirect=String(p.get("redirect_uri")||""),challenge=String(p.get("code_challenge")||""),state=String(p.get("state")||""),scope=String(p.get("scope")||"contextforge.read");
   const registered=c?(JSON.parse(c.redirect_uris) as string[]):[];
-  const scopes=scope.split(/\\s+/);
+  const scopes=scope.split(/\s+/);
   if(!c||!registered.some(x=>redirectMatches(x,redirect))||!validRedirect(redirect)||!/^[A-Za-z0-9_-]{43,128}$/.test(challenge)||!state||!scopes.includes("contextforge.read")||scopes.some(x=>!["contextforge.read","contextforge.write"].includes(x))||p.get("approve")!=="yes"||scopes.includes("contextforge.write")&&p.get("approve_write")!=="yes"||!env.DASHBOARD_PASSWORD||p.get("password")!==env.DASHBOARD_PASSWORD)return loginPage(c?.client_name||"MCP client",{client_id:id,redirect_uri:redirect,code_challenge:challenge,state,resource,scope},"Authorization failed. Check the password and approve every requested permission.");
   const code=random(),expires=Date.now()+300000;
   await env.DB.prepare("INSERT INTO oauth_codes(code_hash,client_id,redirect_uri,code_challenge,resource,scope,expires_at) VALUES(?,?,?,?,?,?,?)").bind(await hash(code),id,redirect,challenge,resource,scope,expires).run();
