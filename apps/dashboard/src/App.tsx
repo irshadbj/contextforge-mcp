@@ -212,7 +212,8 @@ async function extractSections(file: File): Promise<Section[]> {
     const workbook = XLSX.read(await file.arrayBuffer(), { type: "array", cellDates: true });
     return workbook.SheetNames.map((name) => {
       const text = clean(XLSX.utils.sheet_to_csv(workbook.Sheets[name], { blankrows: false }));
-      return { text, lines: text.split(/\\r?\\n/).map((line) => ({ runs: [{ text: line }] })), location: "Sheet: " + name, section: name };
+      return { text, lines: text.split(/\\r?
+/).map((line) => ({ runs: [{ text: line }] })), location: "Sheet: " + name, section: name };
     }).filter((section) => section.text);
   }
   if (["txt","md"].includes(ext)) {
