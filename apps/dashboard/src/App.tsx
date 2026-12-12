@@ -40,6 +40,10 @@ async function readJson<T = any>(response: Response, allowError = false): Promis
   if (!response.ok && !allowError) throw new Error(describeApiError(data.error, response.status, requestId));
   return data;
 }
+async function checksumFile(file: File): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 function formatBytes(bytes: number) {
   if (bytes < 1024) return bytes + " B";
   if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
@@ -232,19 +236,36 @@ export default function Home() {
       if (imageBytes > 850_000) throw new Error("Compressed images exceed the 850 KB per-document storage limit. Reduce the number or size of images and retry.");
       stage = "Saving document details to D1";
       setMessage("Saving document details; the original file stays on your device…");
+      const checksum = await checksumFile(file);
       const response = await fetch("/api/upload", {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ file_name: file.name, file_size_bytes: file.size, collection })
+        body: JSON.stringify({ file_name: file.name, file_size_bytes: file.size, collection, checksum })
       });
-      const data = await readJson<{ document: { id: string } }>(response);
-      stage = "Indexing extracted text in D1";
-      setMessage("Indexing extracted text in D1…");
-      const indexed = await fetch("/api/index", {
-        method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ document_id: data.document.id, sections })
-      });
-      const result = await readJson<{ chunks?: number }>(indexed);
-      setMessage("Indexed " + file.name + " (" + result.chunks + " searchable passages).");
+      if (response.status === 409) {
+        const duplicateData = await response.json() as { error?: { duplicate?: { id: string; file_name: string } } };
+        const duplicate = duplicateData.error?.duplicate;
+        if (!duplicate?.id) throw new Error("A duplicate file was detected, but its existing document could not be identified.");
+        const choice = window.prompt("This exact file already exists as " + duplicate.file_name + ". Type MERGE to combine content or REPLACE to replace indexed content. Cancel to leave the library unchanged.");
+        const strategy = choice?.trim().toLowerCase();
+        if (strategy !== "merge" && strategy !== "replace") throw new Error("Duplicate upload cancelled. No library changes were made.");
+        stage = strategy === "merge" ? "Merging duplicate document" : "Replacing duplicate document";
+        const merged = await fetch("/api/documents/" + encodeURIComponent(duplicate.id) + "/duplicate", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ sections, strategy, file_name: file.name, file_size_bytes: file.size, checksum, collection })
+        });
+        const result = await readJson<{ chunks?: number }>(merged);
+        setMessage((strategy === "merge" ? "Merged into existing document: " : "Replaced existing document content: ") + file.name + " (" + (result.chunks || 0) + " searchable passages).");
+      } else {
+        const data = await readJson<{ document: { id: string } }>(response);
+        stage = "Indexing extracted text in D1";
+        setMessage("Indexing extracted text in D1…");
+        const indexed = await fetch("/api/index", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ document_id: data.document.id, sections })
+        });
+        const result = await readJson<{ chunks?: number }>(indexed);
+        setMessage("Indexed " + file.name + " (" + result.chunks + " searchable passages).");
+      }
       setFile(null); await Promise.all([loadDocuments(), loadCollections()]);
     } catch (error) {
       setMessage(stage + " failed. " + (error instanceof Error ? error.message : "Unexpected upload or indexing error."));
@@ -261,6 +282,33 @@ export default function Home() {
     } catch (error) {
       setPreviewError(error instanceof Error ? error.message : "Could not load the document preview.");
     } finally { setPreviewBusy(false); }
+  }
+
+  async function deleteDocument(documentId: string, fileName: string) {
+    if (!window.confirm("Permanently delete " + fileName + " and all its indexed passages? This cannot be undone.")) return;
+    setProcessingId(documentId); setMessage("");
+    try {
+      const response = await fetch("/api/documents/" + encodeURIComponent(documentId), { method: "DELETE" });
+      await readJson(response);
+      if (previewDocument?.id === documentId) setPreviewDocument(null);
+      setMessage("Deleted " + fileName + ".");
+      await loadDocuments();
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not delete document."); }
+    finally { setProcessingId(""); }
+  }
+
+  async function deleteCollection(collectionId: string, name: string) {
+    if (name.toLowerCase() === "unsorted") return;
+    if (!window.confirm("Delete collection " + name + "? Its documents will be moved to Unsorted, not deleted.")) return;
+    setProcessingId("collection:" + collectionId); setMessage("");
+    try {
+      const response = await fetch("/api/collections/" + encodeURIComponent(collectionId), { method: "DELETE" });
+      const result = await readJson<{ documents_moved_to_unsorted?: number }>(response);
+      setMessage("Deleted collection " + name + ". Moved " + (result.documents_moved_to_unsorted || 0) + " document(s) to Unsorted.");
+      if (collection === name) setCollection("Unsorted");
+      await Promise.all([loadCollections(), loadDocuments()]);
+    } catch (error) { setMessage(error instanceof Error ? error.message : "Could not delete collection."); }
+    finally { setProcessingId(""); }
   }
 
   async function processDocument(documentId: string) {
@@ -360,21 +408,21 @@ export default function Home() {
         <div className="collectionGroups">
           {collections.map((item) => {
             const items = filtered.filter((doc) => doc.collection === item.name);
-            if (!items.length) return null;
             return <details className="collectionGroup" key={item.id} open>
               <summary><span>{item.name}</span><span className="count">{items.length}</span></summary>
+              {item.name.toLowerCase() !== "unsorted" && <div className="collectionTools"><button type="button" className="miniButton dangerButton" disabled={processingId === "collection:" + item.id} onClick={() => deleteCollection(item.id, item.name)}>{processingId === "collection:" + item.id ? "Deleting…" : "Delete collection"}</button></div>}
               <div className="documentList">{items.map((doc) => (
                 <article className="documentRow" key={doc.id}>
                   <div className="fileIcon">▤</div>
                   <div className="documentInfo"><button type="button" className="fileNameButton" onClick={() => openDocument(doc)}>{doc.file_name}</button><span className="muted small">{formatBytes(doc.file_size_bytes)}</span>{doc.error_message && <span className="errorText">{doc.error_message}</span>}</div>
-                  <div className="documentActions">{doc.status !== "indexed" && doc.status !== "processing" && <button className="miniButton" disabled={processingId === doc.id || busy} onClick={() => processDocument(doc.id)}>{processingId === doc.id ? "Indexing…" : "Index now"}</button>}<span className={"status " + doc.status}>{doc.status}</span></div>
+                  <div className="documentActions">{doc.status !== "indexed" && doc.status !== "processing" && <button className="miniButton" disabled={processingId === doc.id || busy} onClick={() => processDocument(doc.id)}>{processingId === doc.id ? "Indexing…" : "Index now"}</button>}<span className={"status " + doc.status}>{doc.status}</span><button type="button" className="miniButton dangerButton" disabled={processingId === doc.id} onClick={() => deleteDocument(doc.id, doc.file_name)}>{processingId === doc.id ? "Deleting…" : "Delete"}</button></div>
                 </article>
               ))}</div>
             </details>;
           })}
           {filtered.some((doc) => !collections.some((item) => item.name === doc.collection)) && <details className="collectionGroup" open>
             <summary><span>Other</span><span className="count">{filtered.filter((doc) => !collections.some((item) => item.name === doc.collection)).length}</span></summary>
-            <div className="documentList">{filtered.filter((doc) => !collections.some((item) => item.name === doc.collection)).map((doc) => <article className="documentRow" key={doc.id}><div className="fileIcon">▤</div><div className="documentInfo"><button type="button" className="fileNameButton" onClick={() => openDocument(doc)}>{doc.file_name}</button><span className="muted small">{formatBytes(doc.file_size_bytes)} · {doc.collection}</span></div><span className={"status " + doc.status}>{doc.status}</span></article>)}</div>
+            <div className="documentList">{filtered.filter((doc) => !collections.some((item) => item.name === doc.collection)).map((doc) => <article className="documentRow" key={doc.id}><div className="fileIcon">▤</div><div className="documentInfo"><button type="button" className="fileNameButton" onClick={() => openDocument(doc)}>{doc.file_name}</button><span className="muted small">{formatBytes(doc.file_size_bytes)} · {doc.collection}</span></div><div className="documentActions"><span className={"status " + doc.status}>{doc.status}</span><button type="button" className="miniButton dangerButton" disabled={processingId === doc.id} onClick={() => deleteDocument(doc.id, doc.file_name)}>{processingId === doc.id ? "Deleting…" : "Delete"}</button></div></article>)}</div>
           </details>}
           {filtered.length === 0 && <div className="empty">No documents found.</div>}
         </div>
