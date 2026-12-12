@@ -347,11 +347,11 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
   if(!await session(request,env)) return errorResponse("Your session has expired or is not valid.",401,requestId,"AUTHENTICATION_REQUIRED","Sign in again, then repeat the operation.");
   if(path.startsWith("/api/drive/")) return handleDriveApi(request,env,path);
   if(path==="/api/diagnostics"&&request.method==="GET") {
-    const required=["collections","documents","knowledge_chunks","knowledge_chunks_fts","ingestion_jobs"];
+    const required=["collections","documents","knowledge_chunks","knowledge_chunks_fts","ingestion_jobs","google_drive_connections","google_drive_oauth_states","google_drive_sources","google_drive_sync_state"];
     const rows=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','view') ORDER BY name").all<{name:string}>();
     const present=(rows.results||[]).map(row=>row.name);
     const missing=required.filter(name=>!present.includes(name));
-    return json({status:missing.length?"degraded":"ok",service:"ContextForge MCP",database_binding:"DB",database_accessible:true,required_tables:required,present_tables:present,missing_tables:missing,migration_file:"apps/worker/migrations/0001_initial.sql",action:missing.length?"Apply pending D1 migrations to the database bound as DB.":"No missing required tables detected.",request_id:requestId},missing.length?503:200);
+    return json({status:missing.length?"degraded":"ok",service:"ContextForge MCP",database_binding:"DB",database_accessible:true,required_tables:required,present_tables:present,missing_tables:missing,migration_file:"apps/worker/migrations/0004_google_drive.sql",action:missing.length?"Apply pending D1 migrations to the database bound as DB.":"No missing required tables detected.",request_id:requestId},missing.length?503:200);
   }
   if(path==="/api/collections"&&request.method==="GET") {
     const rows=await env.DB.prepare("SELECT id,name,description,created_at FROM collections ORDER BY name COLLATE NOCASE").all();
