@@ -66,6 +66,14 @@ For the complete walkthrough, see the [Cloudflare deployment guide](docs/DEPLOYM
 5. Build and deploy the Worker and dashboard.
 6. Open the dashboard and connect your MCP client to the `/mcp` endpoint.
 
+## Diagnostics and error reporting
+
+- Every Worker request receives a request ID, returned in the `x-request-id` response header and included in structured API error responses.
+- Worker logs include the request ID, HTTP method, route, response status, duration, error code, exception message, and stack trace. Request bodies, passwords, cookies, bearer tokens, and extracted document text are not written to these diagnostic logs.
+- API failures use a structured error object with a stable `code`, human-readable `message`, `category`, `retryable` flag, `request_id`, and actionable `action`.
+- The authenticated dashboard includes **Run diagnostics**, which checks D1 connectivity and verifies the required tables: `collections`, `documents`, `knowledge_chunks`, `knowledge_chunks_fts`, and `ingestion_jobs`.
+- For a production issue, locate the matching request in Cloudflare Workers Logs using the request ID shown in the dashboard. Never share secrets, session cookies, or authorization headers when sharing logs.
+
 ## Security
 
 - Store credentials as encrypted Worker secrets. Never place them in source control or browser assets.
