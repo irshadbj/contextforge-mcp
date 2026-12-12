@@ -57,6 +57,7 @@ export default function GoogleDrivePanel({onFile,busy=false}:Props) {
         .addView(new window.google.picker.DocsView(window.google.picker.ViewId.DOCS).setIncludeFolders(true).setSelectFolderEnabled(true))
         .setOAuthToken(token.access_token)
         .setDeveloperKey(config.api_key)
+        .setAppId(config.app_id)
         .setOrigin(window.location.origin)
         .setCallback(async(data:any)=>{
           if(data.action!==window.google.picker.Action.PICKED) return;
