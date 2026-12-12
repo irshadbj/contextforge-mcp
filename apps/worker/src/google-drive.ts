@@ -141,6 +141,7 @@ export async function handleDriveApi(request:Request,env:DriveEnv,path:string) {
           if(source.document_id) await env.DB.prepare("UPDATE documents SET active_job_id=NULL,status='failed',error_message='The Google Drive source was deleted or access was revoked.',updated_at=datetime('now') WHERE id=?").bind(source.document_id).run();
         } else {
           await env.DB.prepare("UPDATE google_drive_sources SET name=?,mime_type=?,modified_time=?,revision_id=?,md5_checksum=?,web_view_link=?,sync_status='stale',last_error=NULL,updated_at=datetime('now') WHERE id=?").bind(change.file.name,change.file.mimeType,change.file.modifiedTime,change.file.version,change.file.md5Checksum,change.file.webViewLink,source.id).run();
+          if(source.document_id) await env.DB.prepare("UPDATE documents SET active_job_id=NULL,status='uploaded',error_message='The Google Drive source changed. Import / refresh it to update the index.',updated_at=datetime('now') WHERE id=?").bind(source.document_id).run();
           staleIds.push(change.fileId);
         }
       }
@@ -159,10 +160,14 @@ export async function handleDriveApi(request:Request,env:DriveEnv,path:string) {
     if(!source) return json({error:"The selected Drive source was not found."},404);
     const doc=await env.DB.prepare("SELECT id FROM documents WHERE id=?").bind(body.document_id).first<{id:string}>();
     if(!doc) return json({error:"The indexed document was not found."},404);
-    await env.DB.batch([
+    const previous=await env.DB.prepare("SELECT document_id FROM google_drive_sources WHERE drive_file_id=?").bind(body.drive_file_id).first<{document_id:string|null}>();
+    const statements=[];
+    if(previous?.document_id&&previous.document_id!==body.document_id) statements.push(env.DB.prepare("UPDATE documents SET active_job_id=NULL,status='uploaded',error_message='A newer version of this Google Drive source was imported.',updated_at=datetime('now') WHERE id=?").bind(previous.document_id));
+    statements.push(
       env.DB.prepare("UPDATE google_drive_sources SET document_id=?,sync_status='indexed',last_synced_at=datetime('now'),last_error=NULL,updated_at=datetime('now') WHERE drive_file_id=?").bind(body.document_id,body.drive_file_id),
       env.DB.prepare("UPDATE documents SET source_type='google_drive',source_provider='google_drive',source_file_id=?,source_revision=?,source_url=?,updated_at=datetime('now') WHERE id=?").bind(body.drive_file_id,source.revision_id,source.web_view_link,body.document_id)
-    ]);
+    );
+    await env.DB.batch(statements);
     return json({attached:true,document_id:body.document_id});
   }
   const downloadMatch=path.match(/^\\/api\\/drive\\/download\\/([A-Za-z0-9_-]{5,200})$/);
@@ -219,6 +224,7 @@ export async function scheduledDriveSync(env:DriveEnv) {
       if(source.document_id) await env.DB.prepare("UPDATE documents SET active_job_id=NULL,status='failed',error_message='The Google Drive source was deleted or access was revoked.',updated_at=datetime('now') WHERE id=?").bind(source.document_id).run();
     } else {
       await env.DB.prepare("UPDATE google_drive_sources SET name=?,mime_type=?,modified_time=?,revision_id=?,md5_checksum=?,sync_status='stale',updated_at=datetime('now') WHERE id=?").bind(change.file.name,change.file.mimeType,change.file.modifiedTime,change.file.version,change.file.md5Checksum,source.id).run();
+      if(source.document_id) await env.DB.prepare("UPDATE documents SET active_job_id=NULL,status='uploaded',error_message='The Google Drive source changed. Import / refresh it to update the index.',updated_at=datetime('now') WHERE id=?").bind(source.document_id).run();
     }
   }
   if(data.newStartPageToken) await env.DB.prepare("UPDATE google_drive_sync_state SET start_page_token=?,last_sync_at=datetime('now'),last_error=NULL,updated_at=datetime('now') WHERE id='primary'").bind(data.newStartPageToken).run();
