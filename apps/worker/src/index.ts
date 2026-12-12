@@ -240,7 +240,7 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
     return new Response(JSON.stringify({authenticated:true}),{headers:{"content-type":"application/json","set-cookie":sessionCookie(expiry+"."+await sign(expiry,env.SESSION_SECRET),604800)}});
   }
   if(path==="/api/session"&&request.method==="DELETE") return new Response(JSON.stringify({authenticated:false}),{headers:{"content-type":"application/json","set-cookie":sessionCookie("",0)}});
-  if(!await session(request,env)) return json({error:"Authentication required."},401);
+  if(!await session(request,env)) return errorResponse("Your session has expired or is not valid.",401,requestId,"AUTHENTICATION_REQUIRED","Sign in again, then repeat the operation.");
   if(path==="/api/diagnostics"&&request.method==="GET") {
     const required=["collections","documents","knowledge_chunks","knowledge_chunks_fts","ingestion_jobs"];
     const rows=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','view') ORDER BY name").all<{name:string}>();
@@ -260,7 +260,7 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
   }
   if(path==="/api/process"&&request.method==="POST") {
     const body=await request.json().catch(()=>null) as {document_id?:string}|null;
-    if(!body?.document_id||!/^[0-9a-f-]{36}$/i.test(body.document_id)) return json({error:"A valid document_id UUID is required."},400);
+    if(!body?.document_id||!/^[0-9a-f-]{36}$/i.test(body.document_id)) return errorResponse("A valid document_id UUID is required.",400,requestId,"INVALID_DOCUMENT_ID","Refresh the library and select a valid document.");
     return json(await reindexStoredDocument(env,body.document_id));
   }
   return errorResponse("The requested API route or HTTP method does not exist.",404,requestId,"API_ROUTE_NOT_FOUND","Check the API path and HTTP method.");
