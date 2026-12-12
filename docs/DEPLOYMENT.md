@@ -57,7 +57,7 @@ This is a build-time configuration value, not a Worker runtime secret. It is ava
 
 Workers Builds installs the project's dependencies and runs the configured deployment command. The root deployment script injects the D1 ID from the build variable, builds the dashboard, and then invokes the Wrangler version declared in the Worker workspace.
 
-## 3. Apply the D1 migration
+## 3. Apply all D1 migrations in order, including `0003_checksums.sql`
 
 Before using the application, create its database tables.
 

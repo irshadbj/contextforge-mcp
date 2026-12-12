@@ -48,6 +48,11 @@ Search uses **D1 FTS5 full-text keyword matching**. It is not vector or semantic
 - `get_document` — return document metadata.
 - `list_collections` — list study-material collections.
 - `process_document` — re-index a document from its saved extracted text.
+- `create_collection` — create a collection (write permission).
+- `upload_document` — create and index a document from browser-extracted sections and a SHA-256 checksum (write permission).
+- `update_document` — update document metadata and optionally replace its extracted sections (write permission).
+- `delete_document` — permanently delete a document and its indexed passages (write permission).
+- `delete_collection` — delete a collection and move its documents to Unsorted (write permission).
 
 ## Repository layout
 
@@ -78,7 +83,7 @@ For the complete walkthrough, see the [Cloudflare deployment guide](docs/DEPLOYM
 
 - Store credentials as encrypted Worker secrets. Never place them in source control or browser assets.
 - The dashboard uses an HttpOnly, Secure, SameSite=Strict signed session cookie.
-- The MCP endpoint requires an Authorization Bearer token.
+- The MCP endpoint requires an Authorization Bearer token. OAuth read-only clients receive `contextforge.read`; clients requesting `contextforge.write` must explicitly approve write access on the consent screen. The legacy ADMIN_API_KEY has full read/write access.
 - Each person or organization should deploy and manage its own private instance. The current dashboard is for one administrator and does not provide separate user accounts or per-user authorization.
 - Consider upload quotas, malware scanning, rate limiting, backups, and audit logging before production use.
 
@@ -88,6 +93,6 @@ For the complete walkthrough, see the [Cloudflare deployment guide](docs/DEPLOYM
 - OCR for scanned PDFs and images is not included. PDF pages are saved as compressed visual previews; embedded PPTX/DOCX media and standalone images are stored as compressed previews.
 - Legacy binary DOC/PPT files must be converted to DOCX/PPTX.
 - Browser extraction is limited by the user's available memory and browser performance.
-- The dashboard currently limits extracted text to 500,000 characters and compressed image data to 850 KB per document. Each stored image is limited to 150 KB after compression.
+- The dashboard currently limits extracted text to 500,000 characters and compressed image data to 850 KB per document. Original-file SHA-256 checksums prevent duplicate records; repeat uploads prompt for merge or replace. Migration `0003_checksums.sql` adds the checksum and OAuth-scope columns. Each stored image is limited to 150 KB after compression.
 - Test retrieval quality with Urdu and other non-Latin scripts before relying on large multilingual collections.
 - Cloudflare Free plan quotas apply. Monitor D1 storage and read/write usage.

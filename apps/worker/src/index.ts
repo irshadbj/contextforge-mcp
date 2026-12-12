@@ -13,6 +13,7 @@ interface Env {
 }
 type ImageAsset = { data_uri: string; mime_type: string; alt: string };
 type Section = { text: string; location: string; page?: number; slide?: number; section?: string; images?: ImageAsset[] };
+type DuplicateStrategy = "merge" | "replace";
 type Chunk = { id: string; document_id: string; job_id: string; chunk_index: number; content: string; location_label: string; page_number: number | null; slide_number: number | null; section_title: string | null; citation: string };
 const allowed = new Set(["pdf","pptx","docx","txt","md","html","htm","csv","xls","xlsx","jpg","jpeg","png","webp","gif"]);
 const mime: Record<string,string> = { jpg:"image/jpeg", jpeg:"image/jpeg", png:"image/png", webp:"image/webp", gif:"image/gif", pdf:"application/pdf", pptx:"application/vnd.openxmlformats-officedocument.presentationml.presentation", docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document", xls:"application/vnd.ms-excel", xlsx:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", csv:"text/csv", txt:"text/plain", md:"text/markdown", html:"text/html", htm:"text/html" };
@@ -153,9 +154,9 @@ async function indexSections(env:Env,id:string,sections:Section[]) {
   if(!normalized.length||total>500_000) throw new Error("Extracted text is empty or exceeds the 500,000-character indexing limit.");
   if(imageBytes>850_000) throw new Error("Compressed images exceed the 850 KB per-document D1 storage limit.");
   if(sections.some((section)=>section.images?.some((image)=>image.data_uri.length>210_000))) throw new Error("An image exceeds the 150 KB compressed image limit.");
-  const chunks=makeChunks(normalized,id,crypto.randomUUID(),doc.title);
-  if(!chunks.length) throw new Error("No usable text chunks were produced.");
-  const job=chunks[0].job_id;
+  const job=crypto.randomUUID();
+  const chunks=makeChunks(normalized,id,job,doc.title);
+  if(!chunks.length && !normalized.some(section=>section.images?.length)) throw new Error("No usable text chunks or images were produced.");
   await env.DB.prepare("UPDATE documents SET status='processing',error_message=NULL,updated_at=datetime('now') WHERE id=?").bind(id).run();
   try {
     for(let i=0;i<chunks.length;i+=50) {
@@ -215,16 +216,34 @@ async function reindexStoredDocument(env:Env,id:string) {
   }
   return indexSections(env,id,sections);
 }
-function createMcpServer(env:Env) {
+async function deleteDocument(env:Env,id:string) {
+  const row=await env.DB.prepare("SELECT id,file_name FROM documents WHERE id=?").bind(id).first<{id:string;file_name:string}>();
+  if(!row) throw new Error("Document not found.");
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM knowledge_chunks_fts WHERE document_id=?").bind(id),
+    env.DB.prepare("DELETE FROM documents WHERE id=?").bind(id)
+  ]);
+  return {deleted:true,document_id:id,file_name:row.file_name};
+}
+async function deleteCollection(env:Env,id:string) {
+  const row=await env.DB.prepare("SELECT id,name FROM collections WHERE id=?").bind(id).first<{id:string;name:string}>();
+  if(!row) throw new Error("Collection not found.");
+  if(row.name.toLowerCase()==="unsorted") throw new Error("The Unsorted collection is protected and cannot be deleted.");
+  await env.DB.prepare("INSERT OR IGNORE INTO collections(id,name,description) VALUES('unsorted','Unsorted','Materials moved from deleted collections')").run();
+  const moved=await env.DB.prepare("UPDATE documents SET collection='Unsorted',collection_id='unsorted',updated_at=datetime('now') WHERE collection=?").bind(row.name).run();
+  await env.DB.prepare("DELETE FROM collections WHERE id=?").bind(id).run();
+  return {deleted:true,collection_id:id,name:row.name,documents_moved_to_unsorted:moved.meta.changes||0};
+}
+function createMcpServer(env:Env,writable=false) {
   const server = new McpServer({name:env.APP_NAME||"ContextForge MCP",version:"1.0.0"});
   server.registerTool("search_knowledge",{description:"Search study materials using D1 full-text keyword search. Returns relevant passages with document and page/slide citations.",inputSchema:z.object({query:z.string().min(2).max(1000),limit:z.number().int().min(1).max(20).optional()})},async({query,limit})=>({content:[{type:"text",text:JSON.stringify({query,search_type:"full_text_keyword",results:await search(env,query,limit??8)},null,2)}]}));
   server.registerTool("list_knowledge_documents",{description:"List uploaded study documents and indexing status.",inputSchema:z.object({collection:z.string().optional(),limit:z.number().int().min(1).max(100).optional()})},async({collection,limit})=>{
-    const sql="SELECT id,title,file_name,mime_type,file_size_bytes,status,collection,created_at,error_message FROM documents "+(collection?"WHERE collection=? ":"")+"ORDER BY created_at DESC LIMIT ?";
+    const sql="SELECT id,title,file_name,mime_type,file_size_bytes,status,collection,checksum,created_at,error_message FROM documents "+(collection?"WHERE collection=? ":"")+"ORDER BY created_at DESC LIMIT ?";
     const stmt=collection?env.DB.prepare(sql).bind(collection,limit??30):env.DB.prepare(sql).bind(limit??30);
     const rows=await stmt.all(); return {content:[{type:"text",text:JSON.stringify(rows.results||[],null,2)}]};
   });
   server.registerTool("get_document",{description:"Get metadata and indexing status for one study document.",inputSchema:z.object({document_id:z.string().uuid()})},async({document_id})=>{
-    const row=await env.DB.prepare("SELECT id,title,file_name,mime_type,file_size_bytes,status,collection,description,error_message,created_at FROM documents WHERE id=?").bind(document_id).first();
+    const row=await env.DB.prepare("SELECT id,title,file_name,mime_type,file_size_bytes,status,collection,description,checksum,error_message,created_at FROM documents WHERE id=?").bind(document_id).first();
     return {content:[{type:"text",text:JSON.stringify(row||{},null,2)}]};
   });
   server.registerTool("get_study_context",{description:"Retrieve source-grounded study passages with page/slide locations using full-text keyword search.",inputSchema:z.object({topic:z.string().min(2).max(1000),limit:z.number().int().min(1).max(15).optional()})},async({topic,limit})=>{
@@ -235,15 +254,60 @@ function createMcpServer(env:Env) {
     const rows=await env.DB.prepare("SELECT id,name,description,created_at FROM collections ORDER BY name").all();
     return {content:[{type:"text",text:JSON.stringify(rows.results||[],null,2)}]};
   });
+  if(writable) {
+  server.registerTool("create_collection",{description:"Create a study-material collection.",inputSchema:z.object({name:z.string().trim().min(1).max(100),description:z.string().max(500).optional()})},async({name,description})=>{
+    const id=crypto.randomUUID();
+    try { await env.DB.prepare("INSERT INTO collections(id,name,description) VALUES(?,?,?)").bind(id,name,description||null).run(); }
+    catch(error) { if(error instanceof Error&&/unique constraint/i.test(error.message)) return {isError:true,content:[{type:"text",text:"A collection with this name already exists."}]}; throw error; }
+    return {content:[{type:"text",text:JSON.stringify({id,name,description:description||null})}]};
+  });
+  server.registerTool("upload_document",{description:"Create and index a study document from browser-extracted text and compressed image sections. Supply a SHA-256 checksum of the original file. If the checksum already exists, choose merge or replace explicitly.",inputSchema:z.object({file_name:z.string().min(1).max(180),mime_type:z.string().min(1).max(120),file_size_bytes:z.number().int().positive().max(26214400),checksum:z.string().regex(/^[a-f0-9]{64}$/i),collection:z.string().max(100).optional(),description:z.string().max(1000).optional(),sections:z.array(z.object({text:z.string().max(500000),location:z.string().max(200),page:z.number().int().optional(),slide:z.number().int().optional(),section:z.string().max(200).optional(),images:z.array(z.object({data_uri:z.string().max(210000),mime_type:z.string(),alt:z.string().max(200)})).max(20).optional()})).min(1).max(5000),duplicate_strategy:z.enum(["merge","replace"]).optional()})},async(args)=>{
+    const collection=(args.collection||"Unsorted").trim().slice(0,100);
+    const existing=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,extracted_text FROM documents WHERE checksum=?").bind(args.checksum.toLowerCase()).first<any>();
+    if(existing) {
+      if(!args.duplicate_strategy) return {isError:true,content:[{type:"text",text:JSON.stringify({code:"DUPLICATE_CHECKSUM",message:"This exact file already exists. Retry with duplicate_strategy set to merge or replace.",existing_document_id:existing.id})}]};
+      let sections=args.sections as Section[];
+      if(args.duplicate_strategy==="merge"&&existing.extracted_text) {
+        let previous:Section[]=[]; try { previous=JSON.parse(existing.extracted_text); } catch {}
+        const seen=new Set(previous.map(section=>section.location+"|"+section.text));
+        sections=[...previous,...sections.filter(section=>!seen.has(section.location+"|"+section.text))];
+      }
+      await indexSections(env,existing.id,sections);
+      await env.DB.prepare("UPDATE documents SET title=?,file_name=?,mime_type=?,file_size_bytes=?,collection=?,description=?,checksum=?,updated_at=datetime('now') WHERE id=?").bind(args.file_name.replace(/\.[^.]+$/,""),args.file_name,args.mime_type,args.file_size_bytes,collection,args.description||null,args.checksum.toLowerCase(),existing.id).run();
+      return {content:[{type:"text",text:JSON.stringify({document_id:existing.id,duplicate:true,strategy:args.duplicate_strategy,status:"indexed"})}]};
+    }
+    const collectionRow=await env.DB.prepare("SELECT id FROM collections WHERE name=?").bind(collection).first<{id:string}>();
+    if(!collectionRow) await env.DB.prepare("INSERT INTO collections(id,name) VALUES(?,?)").bind(crypto.randomUUID(),collection).run();
+    const id=crypto.randomUUID();
+    await env.DB.prepare("INSERT INTO documents(id,title,file_name,storage_key,mime_type,file_size_bytes,status,collection,description,checksum) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(id,args.file_name.replace(/\.[^.]+$/,""),args.file_name,"local-only:"+id,args.mime_type,args.file_size_bytes,"uploaded",collection,args.description||null,args.checksum.toLowerCase()).run();
+    try { const result=await indexSections(env,id,args.sections as Section[]); return {content:[{type:"text",text:JSON.stringify({duplicate:false,...result})}]}; }
+    catch(error) { await env.DB.prepare("DELETE FROM documents WHERE id=?").bind(id).run(); throw error; }
+  });
+  server.registerTool("update_document",{description:"Update document metadata and optionally replace its indexed text and images.",inputSchema:z.object({document_id:z.string().uuid(),title:z.string().min(1).max(180).optional(),file_name:z.string().min(1).max(180).optional(),collection:z.string().max(100).optional(),description:z.string().max(1000).nullable().optional(),sections:z.array(z.object({text:z.string().max(500000),location:z.string().max(200),page:z.number().int().optional(),slide:z.number().int().optional(),section:z.string().max(200).optional(),images:z.array(z.object({data_uri:z.string().max(210000),mime_type:z.string(),alt:z.string().max(200)})).max(20).optional()})).min(1).max(5000).optional()})},async(args)=>{
+    const row=await env.DB.prepare("SELECT id FROM documents WHERE id=?").bind(args.document_id).first();
+    if(!row) return {isError:true,content:[{type:"text",text:"Document not found."}]};
+    if(args.sections) await indexSections(env,args.document_id,args.sections as Section[]);
+    const sets:string[]=[];const values:any[]=[];
+    for(const key of ["title","file_name","collection","description"] as const) if(args[key]!==undefined){sets.push(key+"=?");values.push(args[key]);}
+    if(sets.length){sets.push("updated_at=datetime('now')");values.push(args.document_id);await env.DB.prepare("UPDATE documents SET "+sets.join(",")+" WHERE id=?").bind(...values).run();}
+    return {content:[{type:"text",text:JSON.stringify({document_id:args.document_id,updated:true,text_replaced:Boolean(args.sections)})}]};
+  });
+  server.registerTool("delete_document",{description:"Permanently delete a study document and its indexed passages.",inputSchema:z.object({document_id:z.string().uuid()})},async({document_id})=>{
+    const result=await deleteDocument(env,document_id);return {content:[{type:"text",text:JSON.stringify(result)}]};
+  });
+  server.registerTool("delete_collection",{description:"Delete a collection after moving its documents to the Unsorted collection. The Unsorted collection cannot be deleted.",inputSchema:z.object({collection_id:z.string().min(1)})},async({collection_id})=>{
+    const result=await deleteCollection(env,collection_id);return {content:[{type:"text",text:JSON.stringify(result)}]};
+  });
   server.registerTool("process_document",{description:"Re-index a document from its previously extracted text. Documents uploaded before browser-based indexing may need to be uploaded again.",inputSchema:z.object({document_id:z.string().uuid()})},async({document_id})=>{
     try { const result=await reindexStoredDocument(env,document_id); return {content:[{type:"text",text:JSON.stringify(result)}]}; }
     catch(error) { return {isError:true,content:[{type:"text",text:error instanceof Error?error.message:"Indexing failed."}]}; }
   });
+  }
   return server;
 }
 async function upload(request:Request,env:Env,requestId:string) {
   if(!await session(request,env)) return errorResponse("Your session has expired or is not valid.",401,requestId,"AUTHENTICATION_REQUIRED","Sign in again, then repeat the operation.");
-  const body=await request.json().catch(()=>null) as {file_name?:string;file_size_bytes?:number;collection?:string}|null;
+  const body=await request.json().catch(()=>null) as {file_name?:string;file_size_bytes?:number;collection?:string;checksum?:string}|null;
   if(!body||typeof body.file_name!=="string"||!body.file_name.trim()) return errorResponse("A file name is required.",400,requestId,"FILE_NAME_REQUIRED","Choose a supported file and try again.");
   const fileName=body.file_name.trim().slice(0,180);
   if(fileName.includes("/")||fileName.includes(String.fromCharCode(92))||fileName==="."||fileName==="..") return errorResponse("The supplied file name is invalid.",400,requestId,"INVALID_FILE_NAME","Rename the file without path separators and retry.");
@@ -252,10 +316,14 @@ async function upload(request:Request,env:Env,requestId:string) {
   if(!Number.isSafeInteger(fileSize)||fileSize<1||fileSize>max) return errorResponse("The file size is invalid or exceeds the configured upload limit.",413,requestId,"FILE_SIZE_LIMIT_EXCEEDED","Choose a file smaller than the configured maximum upload size.");
   const ext=fileName.split(".").pop()?.toLowerCase()||"";
   if(!allowed.has(ext)) return errorResponse("Unsupported file type. Use PDF, PPTX, DOCX, XLSX, XLS, CSV, TXT, Markdown, HTML, JPG, PNG, WEBP, or GIF.",415,requestId,"UNSUPPORTED_FILE_TYPE","Convert the file to one of the supported formats.");
+  const checksum=typeof body.checksum==="string"&&/^[a-f0-9]{64}$/i.test(body.checksum)?body.checksum.toLowerCase():null;
+  if(!checksum) return errorResponse("A valid SHA-256 file checksum is required.",400,requestId,"CHECKSUM_REQUIRED","Re-select the file so the browser can calculate its SHA-256 checksum.");
+  const duplicate=await env.DB.prepare("SELECT id,file_name,title,collection,status FROM documents WHERE checksum=?").bind(checksum).first();
+  if(duplicate) return json({error:{code:"DUPLICATE_CHECKSUM",message:"This exact file is already in the library.",duplicate}},409);
   const id=crypto.randomUUID();
   const collection=String(body.collection||"Unsorted").slice(0,100);
   await env.DB.prepare("INSERT OR IGNORE INTO collections(id,name) VALUES(?,?)").bind(crypto.randomUUID(),collection).run();
-  await env.DB.prepare("INSERT INTO documents(id,title,file_name,storage_key,mime_type,file_size_bytes,status,collection) VALUES(?,?,?,?,?,?,?,?)").bind(id,fileName.slice(0,fileName.lastIndexOf(".")),fileName,"local-only:"+id,mime[ext]||"application/octet-stream",fileSize,"uploaded",collection).run();
+  await env.DB.prepare("INSERT INTO documents(id,title,file_name,storage_key,mime_type,file_size_bytes,status,collection,checksum) VALUES(?,?,?,?,?,?,?,?,?)").bind(id,fileName.replace(/\.[^.]+$/,""),fileName,"local-only:"+id,mime[ext]||"application/octet-stream",fileSize,"uploaded",collection,checksum).run();
   const document=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,created_at FROM documents WHERE id=?").bind(id).first();
   return json({document,message:"Document details saved. The original file stayed in your browser; only extracted text will be sent to ContextForge."},201);
 }
@@ -280,6 +348,8 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
     const rows=await env.DB.prepare("SELECT id,name,description,created_at FROM collections ORDER BY name COLLATE NOCASE").all();
     return json(rows.results||[]);
   }
+  const collectionMatch=path.match(/^\/api\/collections\/([0-9a-f-]{36})$/i);
+  if(collectionMatch&&request.method==="DELETE") return json(await deleteCollection(env,collectionMatch[1]));
   if(path==="/api/collections"&&request.method==="POST") {
     const body=await request.json().catch(()=>null) as {name?:string;description?:string}|null;
     const name=typeof body?.name==="string"?body.name.trim().replace(/\s+/g," ").slice(0,100):"";
@@ -294,8 +364,37 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
     return json({id,name,description:typeof body?.description==="string"?body.description.trim().slice(0,500):null},201);
   }
   if(path==="/api/documents"&&request.method==="GET") {
-    const rows=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,error_message,created_at FROM documents ORDER BY created_at DESC LIMIT 100").all();
+    const rows=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,checksum,error_message,created_at FROM documents ORDER BY created_at DESC LIMIT 100").all();
     return json(rows.results||[]);
+  }
+  const documentMatch=path.match(/^\/api\/documents\/([0-9a-f-]{36})$/i);
+  if(documentMatch&&request.method==="DELETE") return json(await deleteDocument(env,documentMatch[1]));
+  if(documentMatch&&request.method==="PATCH") {
+    const body=await request.json().catch(()=>null) as {title?:string;file_name?:string;collection?:string;description?:string|null}|null;
+    if(!body) return errorResponse("A JSON document update is required.",400,requestId);
+    const fields:string[]=[];const values:any[]=[];
+    for(const key of ["title","file_name","collection","description"] as const) if(body[key]!==undefined){fields.push(key+"=?");values.push(body[key]);}
+    if(!fields.length) return errorResponse("No document fields were supplied.",400,requestId);
+    fields.push("updated_at=datetime('now')");values.push(documentMatch[1]);
+    const result=await env.DB.prepare("UPDATE documents SET "+fields.join(",")+" WHERE id=?").bind(...values).run();
+    if(!result.meta.changes) return errorResponse("The requested document was not found.",404,requestId,"DOCUMENT_NOT_FOUND");
+    return json({updated:true,document_id:documentMatch[1]});
+  }
+  const duplicateMatch=path.match(/^\/api\/documents\/([0-9a-f-]{36})\/duplicate$/i);
+  if(duplicateMatch&&request.method==="POST") {
+    const body=await request.json().catch(()=>null) as {sections?:Section[];strategy?:"merge"|"replace";file_name?:string;file_size_bytes?:number;checksum?:string;collection?:string}|null;
+    if(!body||!Array.isArray(body.sections)||!["merge","replace"].includes(body.strategy||"")) return errorResponse("Duplicate handling requires sections and a merge or replace strategy.",400,requestId,"DUPLICATE_STRATEGY_REQUIRED","Choose merge or replace and retry.");
+    const existing=await env.DB.prepare("SELECT id,extracted_text FROM documents WHERE id=?").bind(duplicateMatch[1]).first<{id:string;extracted_text:string|null}>();
+    if(!existing) return errorResponse("The duplicate document no longer exists.",404,requestId,"DOCUMENT_NOT_FOUND");
+    let sections=body.sections;
+    if(body.strategy==="merge"&&existing.extracted_text) {
+      let previous:Section[]=[];try{previous=JSON.parse(existing.extracted_text);}catch{}
+      const seen=new Set(previous.map(section=>section.location+"|"+section.text));
+      sections=[...previous,...body.sections.filter(section=>!seen.has(section.location+"|"+section.text))];
+    }
+    const result=await indexSections(env,existing.id,sections);
+    await env.DB.prepare("UPDATE documents SET file_name=COALESCE(?,file_name),title=COALESCE(?,title),file_size_bytes=COALESCE(?,file_size_bytes),checksum=COALESCE(?,checksum),collection=COALESCE(?,collection),updated_at=datetime('now') WHERE id=?").bind(body.file_name||null,body.file_name?body.file_name.replace(/\.[^.]+$/,""):null,body.file_size_bytes||null,body.checksum||null,body.collection||null,existing.id).run();
+    return json({...result,duplicate:true,strategy:body.strategy});
   }
   const documentContentMatch=path.match(/^\/api\/documents\/([0-9a-f-]{36})\/content$/i);
   if(documentContentMatch&&request.method==="GET") {
@@ -335,8 +434,12 @@ export default {
       if(request.method==="GET"&&url.pathname==="/health") response=json({status:"ok",service:"ContextForge MCP",version:"1.1.0",platform:"cloudflare",search:"D1 FTS5",request_id:requestId});
       else if(url.pathname==="/mcp") {
         if(!["POST","GET","DELETE"].includes(request.method)) response=json({error:{code:"METHOD_NOT_ALLOWED",message:"This HTTP method is not supported for the MCP endpoint.",category:"request",retryable:false,request_id:requestId,action:"Use POST, GET, or DELETE."}},405);
-        else if(!bearer(request,env)&&!await validateOAuthBearer(request,env)) response=new Response(JSON.stringify({error:{code:"AUTHENTICATION_REQUIRED",message:"A valid bearer token is required.",category:"authentication",retryable:false,request_id:requestId,action:"Complete OAuth authorization or configure the legacy API key."}}),{status:401,headers:{"content-type":"application/json","www-authenticate":'Bearer resource_metadata="'+url.origin+'/.well-known/oauth-protected-resource/mcp"'}});
-        else response=await createMcpHandler(()=>createMcpServer(env)).fetch(request);
+        else {
+          const admin=bearer(request,env);
+          const scope=admin?"contextforge.read contextforge.write":await validateOAuthBearer(request,env);
+          if(!scope) response=new Response(JSON.stringify({error:{code:"AUTHENTICATION_REQUIRED",message:"A valid bearer token is required.",category:"authentication",retryable:false,request_id:requestId,action:"Complete OAuth authorization or configure the legacy API key."}}),{status:401,headers:{"content-type":"application/json","www-authenticate":'Bearer resource_metadata="'+url.origin+'/.well-known/oauth-protected-resource/mcp"'}});
+          else response=await createMcpHandler(()=>createMcpServer(env,admin||scope.includes("contextforge.write"))).fetch(request);
+        }
       } else if(isOAuthPath(url.pathname)) response=await handleOAuth(request,env,url.pathname);
       else if(url.pathname.startsWith("/api/")) response=await api(request,env,url.pathname,requestId);
       else response=await env.ASSETS.fetch(request);
