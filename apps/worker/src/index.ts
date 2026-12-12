@@ -270,7 +270,7 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
   }
   if(path==="/api/collections"&&request.method==="POST") {
     const body=await request.json().catch(()=>null) as {name?:string;description?:string}|null;
-    const name=typeof body?.name==="string"?body.name.trim().replace(/\\s+/g," ").slice(0,100):"";
+    const name=typeof body?.name==="string"?body.name.trim().replace(/\s+/g," ").slice(0,100):"";
     if(!name) return errorResponse("A collection name is required.",400,requestId,"COLLECTION_NAME_REQUIRED","Enter a name for the new collection.");
     const id=crypto.randomUUID();
     try {
