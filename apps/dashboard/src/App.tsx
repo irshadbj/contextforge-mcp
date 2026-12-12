@@ -187,7 +187,7 @@ async function extractSections(file: File): Promise<Section[]> {
       }
       const images: ImageAsset[] = [];
       let skippedImages = 0;
-      for (const ref of xml.matchAll(/\\br:embed="([^"]+)"/g)) {
+      for (const ref of xml.matchAll(/\br:embed="([^"]+)"/g)) {
         const mediaPath = rels.get(ref[1]);
         if (!mediaPath || !zip.file(mediaPath)) continue;
         const image = await compressImage(await zip.file(mediaPath)!.async("blob"), "Slide " + slide + " image");
@@ -196,7 +196,7 @@ async function extractSections(file: File): Promise<Section[]> {
         if (images.length >= 12) break;
       }
       const imageNote = skippedImages
-        ? "\\nNote: " + skippedImages + " embedded image(s) were skipped because this browser cannot decode their format."
+        ? "\nNote: " + skippedImages + " embedded image(s) were skipped because this browser cannot decode their format."
         : "";
       if (text || images.length || skippedImages) sections.push({
         text: (text || (images.length ? "Slide contains embedded images; OCR is not available." : "Slide contains images that this browser cannot decode; OCR is not available.")) + imageNote,
@@ -307,7 +307,7 @@ export default function Home() {
       const sections = await extractSections(file);
       const total = sections.reduce((sum, section) => sum + section.text.length, 0);
       const imageBytes = sections.reduce((sum, section) => sum + (section.images || []).reduce((n, image) => n + image.data_uri.length, 0), 0);
-      const skippedImageCount = sections.reduce((sum, section) => sum + Number(section.text.match(/Note: (\\d+) embedded image\\(s\\) were skipped/)?.[1] || 0), 0);
+      const skippedImageCount = sections.reduce((sum, section) => sum + Number(section.text.match(/Note: (\d+) embedded image\(s\) were skipped/)?.[1] || 0), 0);
       const imageWarning = skippedImageCount ? " " + skippedImageCount + " embedded image(s) skipped (unsupported browser format)." : "";
       if (!sections.length || total > 500_000) throw new Error("No usable content was found, or extracted text exceeds the 500,000-character indexing limit.");
       if (imageBytes > 1_700_000) throw new Error("Embedded images exceed the 1.7 MB per-document storage budget after compression. Split the source document or remove a few images.");
