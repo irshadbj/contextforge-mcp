@@ -10,7 +10,7 @@
     "dev:dashboard": "pnpm --dir apps/dashboard dev",
     "build:dashboard": "pnpm --dir apps/dashboard build",
     "dev": "pnpm build:dashboard && pnpm --dir apps/worker dev",
-    "deploy": "pnpm build:dashboard && pnpm --dir apps/worker deploy",
+    "deploy": "node scripts/prepare-cloudflare-build.mjs && pnpm build:dashboard && pnpm --dir apps/worker deploy",
     "typecheck": "pnpm -r typecheck",
     "db:local": "pnpm --dir apps/worker db:local",
     "db:remote": "pnpm --dir apps/worker db:remote",
