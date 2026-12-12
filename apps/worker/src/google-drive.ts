@@ -171,7 +171,7 @@ export async function handleDriveApi(request:Request,env:DriveEnv,path:string) {
     await env.DB.batch(statements);
     return json({attached:true,document_id:body.document_id});
   }
-  const downloadMatch=path.match(/^\\/api\\/drive\\/download\\/([A-Za-z0-9_-]{5,200})$/);
+  const downloadMatch=path.match(/^\/api\/drive\/download\/([A-Za-z0-9_-]{5,200})$/);
   if(downloadMatch&&request.method==="GET") {
     const source=await env.DB.prepare("SELECT drive_file_id,name,mime_type FROM google_drive_sources WHERE drive_file_id=? AND sync_status<>'missing'").bind(downloadMatch[1]).first<{drive_file_id:string;name:string;mime_type:string}>();
     if(!source) return json({error:"Selected Google Drive file was not found or is no longer available."},404);
