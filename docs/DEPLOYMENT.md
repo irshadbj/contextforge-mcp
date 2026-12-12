@@ -10,7 +10,7 @@ ContextForge uses Cloudflare Workers and D1. It is designed for the Cloudflare F
 - **D1** stores collections, document metadata, extracted text passages, and the FTS5 search index.
 - **Workers Builds** connects your GitHub repository to Cloudflare and handles automatic builds and deployments.
 
-Document extraction takes place in each user's browser. Original files are not uploaded; only extracted text and document metadata are sent to the Worker and stored in D1. Search uses D1 FTS5 keyword matching, not vector or semantic search.
+Document extraction takes place in each user's browser. Original files are not uploaded. Extracted text, document metadata, and compressed image previews are sent to the Worker and stored in D1 as part of the document content record. Search uses D1 FTS5 keyword matching, not vector or semantic search.
 
 ## 1. Create the D1 database
 
@@ -91,16 +91,16 @@ These are **runtime Worker secrets**. They belong under the Worker’s **Variabl
 
 1. Open the `workers.dev` URL shown by Cloudflare.
 2. Sign in using the value you set for `DASHBOARD_PASSWORD`.
-3. Choose a PDF, PPTX, DOCX, XLSX, XLS, CSV, TXT, Markdown, or HTML file.
+3. Choose a PDF, PPTX, DOCX, XLSX, XLS, CSV, TXT, Markdown, HTML, JPG, JPEG, PNG, WEBP, or GIF file.
 4. Choose a collection and select **Extract and index**.
 5. Keep the browser tab open until extraction and indexing finish.
 
-The browser extracts text locally and sends only extracted passages, document details, and page/slide metadata to the Worker. The original file remains on the user's device. Keep a separate backup of every original file; ContextForge cannot restore or download original files.
+The browser extracts text and compresses supported images locally, then sends extracted passages, compressed image data, document details, and page/slide metadata to the Worker. The original file remains on the user's device. Keep a separate backup of every original file; ContextForge cannot restore or download original files.
 
 Current limits:
 - Original file size: 25 MB.
 - Extracted text: 500,000 characters per document.
-- Scanned PDFs are not searchable because OCR is not included.
+- Scanned PDFs and standalone images are not searchable by image contents because OCR is not included. PDF pages, PPTX/DOCX embedded images, and standalone image files can still be stored as compressed visual previews.
 - Legacy DOC/PPT files must be converted to DOCX/PPTX.
 
 ## 6. Connect an MCP client
@@ -151,7 +151,7 @@ Do not commit database IDs, API keys, passwords, session secrets, `.dev.vars`, o
 
 - Each deployment is a private, single-administrator instance. Do not share administrator credentials.
 - Search is keyword-based, not semantic.
-- OCR for scanned PDFs and images is not included.
+- OCR for scanned PDFs and images is not included. Compressed images are stored in D1 within the extracted-content JSON, with a maximum of 150 KB per image and 850 KB of image data per document. Large image-heavy documents may exceed this limit; reduce image count or source resolution and retry.
 - Browser extraction depends on the user's available memory and browser performance.
 - Test Urdu and other non-Latin scripts with your own materials before relying on large multilingual collections.
 - Cloudflare Free quotas are limited. Review current [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) and [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/); usage beyond included allowances may incur charges.

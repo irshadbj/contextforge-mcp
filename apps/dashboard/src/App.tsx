@@ -8,7 +8,8 @@ import * as XLSX from "xlsx";
 
 (pdfjsLib as typeof pdfjsLib & { GlobalWorkerOptions: { workerSrc: string } }).GlobalWorkerOptions.workerSrc = pdfWorker;
 
-type Section = { text: string; location: string; page?: number; slide?: number; section?: string };
+type ImageAsset = { data_uri: string; mime_type: string; alt: string };
+type Section = { text: string; location: string; page?: number; slide?: number; section?: string; images?: ImageAsset[] };
 type CollectionRow = { id: string; name: string; description?: string | null; created_at?: string };
 type DocumentRow = {
   id: string; title: string; file_name: string; file_size_bytes: number;
@@ -51,38 +52,101 @@ function decodeXml(value: string) {
   const node = new DOMParser().parseFromString("<textarea>"+value+"</textarea>", "text/html").querySelector("textarea");
   return node?.value || value;
 }
+async function compressImage(blob: Blob, alt: string): Promise<ImageAsset | null> {
+  const bitmap = await createImageBitmap(blob);
+  const scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const context = canvas.getContext("2d");
+  if (!context) { bitmap.close(); return null; }
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  const compressed = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.62));
+  if (!compressed || compressed.size > 150 * 1024) return null;
+  const dataUri = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("Could not encode an embedded image."));
+    reader.readAsDataURL(compressed);
+  });
+  return { data_uri: dataUri, mime_type: "image/jpeg", alt: alt.slice(0, 200) };
+}
 async function extractSections(file: File): Promise<Section[]> {
   const ext = file.name.split(".").pop()?.toLowerCase() || "";
+  if (["jpg","jpeg","png","webp","gif"].includes(ext)) {
+    const image = await compressImage(file, file.name);
+    if (!image) throw new Error("The image could not be compressed below the 150 KB storage limit.");
+    return [{ text: "Image attachment: " + file.name, location: "Image", section: "Image", images: [image] }];
+  }
   if (ext === "pdf") {
-    const data = new Uint8Array(await file.arrayBuffer());
-    const pdf = await pdfjsLib.getDocument({ data }).promise;
+    const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
     const sections: Section[] = [];
-    for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
-      const page = await pdf.getPage(pageNumber);
-      const content = await page.getTextContent();
-      const text = clean(content.items.map((item) => "str" in item ? item.str : "").join(" "));
-      if (text) sections.push({ text, location: "Page " + pageNumber, page: pageNumber });
-    }
-    await pdf.destroy();
+    try {
+      for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+        const page = await pdf.getPage(pageNumber);
+        const content = await page.getTextContent();
+        const text = clean(content.items.map((item) => "str" in item ? item.str : "").join(" "));
+        const base = page.getViewport({ scale: 1 });
+        const viewport = page.getViewport({ scale: Math.min(1, 1000 / base.width) });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(viewport.width));
+        canvas.height = Math.max(1, Math.round(viewport.height));
+        const context = canvas.getContext("2d");
+        let images: ImageAsset[] = [];
+        if (context) {
+          await page.render({ canvas, canvasContext: context, viewport } as any).promise;
+          const rendered = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.55));
+          if (rendered) { const image = await compressImage(rendered, "PDF page " + pageNumber); if (image) images = [image]; }
+        }
+        if (text || images.length) sections.push({ text: text || "Page image (OCR is not available).", location: "Page " + pageNumber, page: pageNumber, images });
+        canvas.width = 0; canvas.height = 0;
+      }
+    } finally { await pdf.destroy(); }
     return sections;
   }
   if (ext === "pptx") {
     const zip = await JSZip.loadAsync(await file.arrayBuffer());
     const paths = Object.keys(zip.files).filter((path) => /^ppt\/slides\/slide\d+\.xml$/.test(path))
-      .sort((a,b) => Number(a.match(/slide(\d+)/)?.[1]) - Number(b.match(/slide(\d+)/)?.[1]));
+      .sort((x,y) => Number(x.match(/slide(\d+)/)?.[1]) - Number(y.match(/slide(\d+)/)?.[1]));
     const sections: Section[] = [];
     for (const path of paths) {
       const xml = await zip.file(path)!.async("text");
       const slide = Number(path.match(/slide(\d+)/)?.[1]);
       const text = clean([...xml.matchAll(/<a:t[^>]*>([\s\S]*?)<\/a:t>/g)].map((match) => decodeXml(match[1])).join(" "));
-      if (text) sections.push({ text, location: "Slide " + slide, slide });
+      const relPath = path.replace("slides/", "slides/_rels/") + ".rels";
+      const relXml = zip.file(relPath) ? await zip.file(relPath)!.async("text") : "";
+      const rels = new Map<string,string>();
+      for (const match of relXml.matchAll(/<Relationship\b([^>]+)\/?\s*>/g)) {
+        const id = match[1].match(/\bId="([^"]+)"/)?.[1];
+        const target = match[1].match(/\bTarget="([^"]+)"/)?.[1];
+        if (id && target && /\/media\//.test(target)) rels.set(id, target.replace(/^\.\.\//, "ppt/"));
+      }
+      const images: ImageAsset[] = [];
+      for (const ref of xml.matchAll(/\br:embed="([^"]+)"/g)) {
+        const mediaPath = rels.get(ref[1]);
+        if (!mediaPath || !zip.file(mediaPath)) continue;
+        const image = await compressImage(await zip.file(mediaPath)!.async("blob"), "Slide " + slide + " image");
+        if (image) images.push(image);
+        if (images.length >= 12) break;
+      }
+      if (text || images.length) sections.push({ text: text || "Slide contains embedded images; OCR is not available.", location: "Slide " + slide, slide, images });
     }
     return sections;
   }
   if (ext === "docx") {
-    const result = await mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() });
+    const buffer = await file.arrayBuffer();
+    const result = await mammoth.extractRawText({ arrayBuffer: buffer });
     const text = clean(result.value);
-    return text ? [{ text, location: "Document body", section: "Document body" }] : [];
+    const zip = await JSZip.loadAsync(buffer);
+    const mediaFiles = Object.keys(zip.files).filter((name) => /^word\/media\//i.test(name) && !zip.files[name].dir);
+    const images: ImageAsset[] = [];
+    for (const mediaPath of mediaFiles) {
+      const image = await compressImage(await zip.files[mediaPath].async("blob"), "Document image: " + mediaPath.split("/").pop());
+      if (image) images.push(image);
+      if (images.length >= 20) break;
+    }
+    return text || images.length ? [{ text: text || "Document contains embedded images; OCR is not available.", location: "Document body", section: "Document body", images }] : [];
   }
   if (["xlsx","xls","csv"].includes(ext)) {
     const workbook = XLSX.read(await file.arrayBuffer(), { type: "array", cellDates: true });
@@ -103,7 +167,6 @@ async function extractSections(file: File): Promise<Section[]> {
   }
   throw new Error("This file type is not supported for browser-based extraction.");
 }
-
 export default function Home() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
   const [password, setPassword] = useState("");
@@ -164,7 +227,9 @@ export default function Home() {
     try {
       const sections = await extractSections(file);
       const total = sections.reduce((sum, section) => sum + section.text.length, 0);
-      if (!sections.length || total > 500_000) throw new Error("No selectable text was found, or extracted text exceeds the 500,000-character indexing limit. Scanned PDFs require OCR.");
+      const imageBytes = sections.reduce((sum, section) => sum + (section.images || []).reduce((n, image) => n + image.data_uri.length, 0), 0);
+      if (!sections.length || total > 500_000) throw new Error("No usable content was found, or extracted text exceeds the 500,000-character indexing limit.");
+      if (imageBytes > 850_000) throw new Error("Compressed images exceed the 850 KB per-document storage limit. Reduce the number or size of images and retry.");
       stage = "Saving document details to D1";
       setMessage("Saving document details; the original file stays on your device…");
       const response = await fetch("/api/upload", {
@@ -268,13 +333,13 @@ export default function Home() {
       <section className="panel addPanel">
         <form onSubmit={upload} className="uploadGrid">
           <label className="filePicker">
-            <span>{file ? file.name : "Choose a PDF, PPTX, DOCX, spreadsheet or text file"}</span>
-            <input type="file" accept=".pdf,.pptx,.docx,.xlsx,.xls,.csv,.txt,.md,.html,.htm" onChange={(event) => setFile(event.target.files?.[0] || null)} />
+            <span>{file ? file.name : "Choose a PDF, PPTX, DOCX, image, spreadsheet or text file"}</span>
+            <input type="file" accept=".pdf,.pptx,.docx,.xlsx,.xls,.csv,.txt,.md,.html,.htm,.jpg,.jpeg,.png,.webp,.gif" onChange={(event) => setFile(event.target.files?.[0] || null)} />
           </label>
           <select aria-label="Collection" value={collection} onChange={(event) => setCollection(event.target.value)}>{collections.map((item) => <option key={item.id} value={item.name}>{item.name}</option>)}</select>
           <button disabled={busy || !file || !collections.length}>{busy ? "Working…" : "Extract and index"}</button>
         </form>
-        <p className="small muted">Maximum local file size: 25 MB; extracted text limit: 500,000 characters. The original file never leaves your device. Only extracted text and document details are sent to the server. Extraction runs in your browser; scanned PDFs require OCR and are not indexed by this version.</p>
+        <p className="small muted">Maximum local file size: 25 MB; extracted text limit: 500,000 characters. The original file never leaves your device. Only extracted text, compressed page/slide images and document details are sent to the server. Extraction runs in your browser; scanned PDFs require OCR and are not indexed by this version.</p>
       </section>
       {message && <section className="notice" aria-live="polite"><strong>Upload &amp; indexing status</strong><p>{message}</p></section>}
       <section className="librarySection">
@@ -314,7 +379,7 @@ export default function Home() {
           {filtered.length === 0 && <div className="empty">No documents found.</div>}
         </div>
       </section>
-      {previewDocument && <div className="previewBackdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPreviewDocument(null); }}><section className="previewDialog" role="dialog" aria-modal="true" aria-label={"Preview " + previewDocument.file_name}><header className="previewHeader"><div className="previewHeading"><span className="previewKicker">DOCUMENT PREVIEW</span><h2>{previewDocument.file_name}</h2><span className="muted small">{previewDocument.collection} · {formatBytes(previewDocument.file_size_bytes)}</span></div><button type="button" className="previewClose" onClick={() => setPreviewDocument(null)} aria-label="Close preview">×</button></header><div className="previewBody">{previewBusy ? <div className="empty">Loading document content…</div> : previewError ? <div className="notice">{previewError}</div> : previewSections.length ? previewSections.map((section, index) => <article className="previewSection" key={index}><div className="previewLocation">{section.location}</div><p>{section.text}</p></article>) : <div className="empty">No extracted text is available for this document. Re-upload it to extract and index its contents.</div>}</div></section></div>}
+      {previewDocument && <div className="previewBackdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPreviewDocument(null); }}><section className="previewDialog" role="dialog" aria-modal="true" aria-label={"Preview " + previewDocument.file_name}><header className="previewHeader"><div className="previewHeading"><span className="previewKicker">DOCUMENT PREVIEW</span><h2>{previewDocument.file_name}</h2><span className="muted small">{previewDocument.collection} · {formatBytes(previewDocument.file_size_bytes)}</span></div><button type="button" className="previewClose" onClick={() => setPreviewDocument(null)} aria-label="Close preview">×</button></header><div className="previewBody">{previewBusy ? <div className="empty">Loading document content…</div> : previewError ? <div className="notice">{previewError}</div> : previewSections.length ? previewSections.map((section, index) => <article className="previewSection" key={index}><div className="previewLocation">{section.location}</div><p>{section.text}</p>{section.images?.map((image, imageIndex) => <img className="previewImage" key={imageIndex} src={image.data_uri} alt={image.alt} loading="lazy" />)}</article>) : <div className="empty">No extracted text is available for this document. Re-upload it to extract and index its contents.</div>}</div></section></div>}
       <footer className="footer"><span>ContextForge · Original files stay on your device; indexed text is stored in D1.</span><a href="/mcp" target="_blank" rel="noreferrer">MCP endpoint ↗</a></footer>
     </main>
   );
