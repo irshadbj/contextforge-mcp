@@ -54,6 +54,7 @@ export default function GoogleDrivePanel({onFile,busy=false}:Props) {
       ]);
       await loadPicker();
       const picker=new window.google.picker.PickerBuilder()
+        .enableFeature(window.google.picker.Feature.MULTISELECT_ENABLED)
         .addView(new window.google.picker.DocsView(window.google.picker.ViewId.DOCS).setIncludeFolders(true).setSelectFolderEnabled(true))
         .setOAuthToken(token.access_token)
         .setDeveloperKey(config.api_key)
