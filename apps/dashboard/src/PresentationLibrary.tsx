@@ -156,7 +156,7 @@ export default function PresentationLibrary() {
               slide?.content?.text ? <p className="presentationText">{String(slide.content.text)}</p> :
               <pre className="presentationRaw">{JSON.stringify(slide?.content || {}, null, 2)}</pre>}
           </div>
-          {slide?.citations?.length > 0 && <div className="presentationCitations"><strong>Sources</strong>{slide.citations.map((citation, i) => <span key={i}>{String(citation.label || citation.document_title || citation.document_id || "Source")} {citation.location ? "· " + String(citation.location) : ""}</span>)}</div>}
+          {slide && Array.isArray(slide.citations) && slide.citations.length > 0 && <div className="presentationCitations"><strong>Sources</strong>{slide.citations.map((citation, i) => <span key={i}>{String(citation.label || citation.document_title || citation.document_id || "Source")} {citation.location ? "· " + String(citation.location) : ""}</span>)}</div>}
           {notes && slide?.speaker_notes && <aside className="presentationNotes"><strong>Speaker notes</strong><p>{slide.speaker_notes}</p></aside>}
           <div className="presentationControls"><button className="secondary" disabled={index === 0} onClick={() => setIndex(value => Math.max(0,value-1))}>← Previous</button><button className="secondary" onClick={() => setNotes(value => !value)}>{notes ? "Hide notes" : "Speaker notes"}</button><button disabled={index >= selected.slides.length - 1} onClick={() => setIndex(value => Math.min(selected.slides.length - 1,value+1))}>Next →</button></div>
         </div>}
