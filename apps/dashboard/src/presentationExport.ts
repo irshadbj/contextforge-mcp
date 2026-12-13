@@ -165,11 +165,9 @@ export async function exportPresentationPptx(presentation: ExportPresentation) {
   pptx.subject = presentation.description || "AI-authored presentation";
   pptx.title = presentation.title;
   pptx.company = "ContextForge";
-  pptx.lang = "en-US";
   pptx.theme = {
     headFontFace: clean(typography.heading || "Aptos Display"),
-    bodyFontFace: clean(typography.body || "Aptos"),
-    lang: "en-US"
+    bodyFontFace: clean(typography.body || "Aptos")
   };
   const bg = hex(theme.background, "101827");
   const fg = hex(theme.foreground, "F8FAFC");
