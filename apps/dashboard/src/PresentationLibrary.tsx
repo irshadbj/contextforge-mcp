@@ -147,9 +147,9 @@ export default function PresentationLibrary() {
         <button className="secondary" onClick={() => downloadJson(selected, (selected.title || "presentation").replace(/[^a-z0-9-_]+/gi,"-").toLowerCase() + ".json")}>Export JSON</button>
       </div>
       {overview ? <div className="presentationOverview">{selected.slides.map((item, i) => <button className={"presentationThumb " + (i === index ? "active" : "")} key={item.slide_id} onClick={() => { setIndex(i); setOverview(false); }}><span>{String(i + 1).padStart(2,"0")}</span><strong>{item.title || item.content?.title || "Slide " + (i + 1)}</strong><small>{item.layout}</small></button>)}</div> :
-        <div className="presentationStage" style={stageStyle}>
+        <div className="presentationStage" style={{ ...stageStyle, aspectRatio: String(selected.design?.aspect_ratio || "16/9").replace(":","/") }}>
           <div className="presentationSlideMeta"><span>{selected.title}</span><span>{index + 1} / {selected.slides.length}</span></div>
-          <div className={"presentationSlide layout-" + String(slide?.layout || "default").replace(/[^a-z0-9_-]/gi,"")}>
+          <div className={"presentationSlide layout-" + String(slide?.layout || "default").replace(/[^a-z0-9_-]/gi,"")} style={cssStyle(slide?.content?.style)}>
             {slide?.title && <h1 style={{fontFamily:selected.design?.typography?.heading || undefined}}>{slide.title}</h1>}
             {Array.isArray(slide?.content?.elements) ? slide.content.elements.map(renderElement) :
               Array.isArray(slide?.content?.blocks) ? slide.content.blocks.map(renderElement) :
