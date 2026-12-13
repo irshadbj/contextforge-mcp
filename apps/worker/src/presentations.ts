@@ -224,6 +224,32 @@ export function registerPresentationTools(server: McpServer, env: PresentationEn
     }
   });
 
+  server.registerTool("reorder_presentation_slides", {
+    description: "Set the complete slide order by supplying every slide ID exactly once. This changes order only; it does not rewrite slide content.",
+    inputSchema: z.object({
+      presentation_id: z.string().uuid(),
+      ordered_slide_ids: z.array(z.string().min(1).max(100)).min(1).max(200)
+    })
+  }, async ({ presentation_id, ordered_slide_ids }) => {
+    try {
+      const existing = await env.DB.prepare("SELECT slide_id FROM presentation_slides WHERE presentation_id=?").bind(presentation_id).all<{slide_id:string}>();
+      const current = (existing.results || []).map(row => row.slide_id);
+      if (!current.length) return failure("Presentation not found or it has no slides.");
+      if (ordered_slide_ids.length !== current.length || new Set(ordered_slide_ids).size !== current.length || current.some(id => !ordered_slide_ids.includes(id))) {
+        return failure("ordered_slide_ids must contain every existing slide ID exactly once, with no unknown IDs.");
+      }
+      const statements = [
+        env.DB.prepare("UPDATE presentation_slides SET position=position+1000 WHERE presentation_id=?").bind(presentation_id),
+        ...ordered_slide_ids.map((slideId, position) => env.DB.prepare("UPDATE presentation_slides SET position=?,updated_at=datetime('now') WHERE presentation_id=? AND slide_id=?").bind(position,presentation_id,slideId)),
+        env.DB.prepare("UPDATE presentations SET revision=revision+1,updated_at=datetime('now') WHERE id=?").bind(presentation_id)
+      ];
+      await env.DB.batch(statements);
+      return result({ reordered: true, presentation_id, slide_count: ordered_slide_ids.length });
+    } catch (error) {
+      return failure(error instanceof Error ? error.message : "Could not reorder slides.");
+    }
+  });
+
   server.registerTool("delete_presentation", {
     description: "Permanently delete a saved presentation and all its slides.",
     inputSchema: z.object({ presentation_id: z.string().uuid() })
