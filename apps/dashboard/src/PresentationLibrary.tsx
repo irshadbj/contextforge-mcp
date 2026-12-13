@@ -108,8 +108,9 @@ export default function PresentationLibrary() {
   const stageStyle: CSSProperties = {
     background: slide?.content?.background || theme.background || "#101827",
     color: slide?.content?.foreground || theme.foreground || "#f8fafc",
-    fontFamily: selected?.design?.typography?.body || "Inter, system-ui, sans-serif"
-  };
+    fontFamily: selected?.design?.typography?.body || "Inter, system-ui, sans-serif",
+    "--slide-accent": theme.accent || "#9ab9ff"
+  } as CSSProperties & { "--slide-accent": string };
 
   async function open(item: Summary) {
     setBusy(true); setError("");
