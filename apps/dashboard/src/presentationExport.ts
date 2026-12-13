@@ -97,7 +97,7 @@ async function embedRemoteImages(presentation: ExportPresentation): Promise<Expo
     for (const element of elements) {
       if (clean(element?.type).toLowerCase() !== "image") continue;
       const src = clean(element.src || element.data_uri || element.url);
-      if (!/^https?:\\/\\//i.test(src)) continue;
+      if (!/^https?:\/\//i.test(src)) continue;
       let response: Response;
       try { response = await fetch(src, { mode: "cors" }); }
       catch { throw new Error("Could not embed a remote image in the standalone HTML file. The image host blocks browser access; replace it with an embedded image and try again."); }
