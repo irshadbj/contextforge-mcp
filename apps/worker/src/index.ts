@@ -360,6 +360,34 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
     const missing=required.filter(name=>!present.includes(name));
     return json({status:missing.length?"degraded":"ok",service:"ContextForge MCP",database_binding:"DB",database_accessible:true,required_tables:required,present_tables:present,missing_tables:missing,migration_file:"apps/worker/migrations/0005_presentations.sql",action:missing.length?"Apply pending D1 migrations to the database bound as DB.":"No missing required tables detected.",request_id:requestId},missing.length?503:200);
   }
+  if(path==="/api/presentations"&&request.method==="GET") {
+    const url=new URL(request.url);
+    const query=(url.searchParams.get("q")||"").trim().slice(0,200);
+    const requestedLimit=Number(url.searchParams.get("limit")||100);
+    const limit=Number.isInteger(requestedLimit)?Math.min(100,Math.max(1,requestedLimit)):100;
+    const sql="SELECT p.id,p.title,p.description,p.presentation_type,p.revision,p.created_at,p.updated_at,(SELECT COUNT(*) FROM presentation_slides s WHERE s.presentation_id=p.id) AS slide_count FROM presentations p "+(query?"WHERE p.title LIKE ? OR p.description LIKE ? OR p.presentation_type LIKE ? ":"")+"ORDER BY p.updated_at DESC LIMIT ?";
+    const stmt=env.DB.prepare(sql);
+    const rows=await (query?stmt.bind("%"+query+"%","%"+query+"%","%"+query+"%",limit):stmt.bind(limit)).all();
+    return json({presentations:rows.results||[]});
+  }
+  const presentationMatch=path.match(/^\\/api\\/presentations\\/([0-9a-f-]{36})$/i);
+  if(presentationMatch&&request.method==="GET") {
+    const presentation=await env.DB.prepare("SELECT id,title,description,presentation_type,source_document_ids_json,design_json,revision,created_at,updated_at FROM presentations WHERE id=?").bind(presentationMatch[1]).first<Record<string,unknown>>();
+    if(!presentation) return errorResponse("The requested presentation was not found.",404,requestId,"PRESENTATION_NOT_FOUND","Refresh the presentation library and select an existing presentation.");
+    const slides=await env.DB.prepare("SELECT slide_id,position,title,layout,content_json,speaker_notes,citations_json FROM presentation_slides WHERE presentation_id=? ORDER BY position").bind(presentationMatch[1]).all<Record<string,unknown>>();
+    const parseStored=(value:unknown,fallback:unknown)=>{try{return JSON.parse(String(value||""));}catch{return fallback;}};
+    return json({
+      id:presentation.id,title:presentation.title,description:presentation.description,presentation_type:presentation.presentation_type,
+      source_document_ids:parseStored(presentation.source_document_ids_json,[]),design:parseStored(presentation.design_json,{}),
+      revision:presentation.revision,created_at:presentation.created_at,updated_at:presentation.updated_at,
+      slides:(slides.results||[]).map(slide=>({slide_id:slide.slide_id,position:slide.position,title:slide.title,layout:slide.layout,content:parseStored(slide.content_json,{}),speaker_notes:slide.speaker_notes,citations:parseStored(slide.citations_json,[])}))
+    });
+  }
+  if(presentationMatch&&request.method==="DELETE") {
+    const deleted=await env.DB.prepare("DELETE FROM presentations WHERE id=?").bind(presentationMatch[1]).run();
+    if(!deleted.meta.changes) return errorResponse("The requested presentation was not found.",404,requestId,"PRESENTATION_NOT_FOUND","Refresh the presentation library and select an existing presentation.");
+    return json({deleted:true,presentation_id:presentationMatch[1]});
+  }
   if(path==="/api/collections"&&request.method==="GET") {
     const rows=await env.DB.prepare("SELECT id,name,description,created_at FROM collections ORDER BY name COLLATE NOCASE").all();
     return json(rows.results||[]);
