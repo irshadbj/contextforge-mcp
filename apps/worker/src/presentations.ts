@@ -122,7 +122,7 @@ export function registerPresentationTools(server: McpServer, env: PresentationEn
   if (!writable) return;
 
   server.registerTool("create_presentation", {
-    description: "Save a complete AI-authored presentation. The AI client decides all content, presentation type, slide order, layouts, visual design, notes, and citations. ContextForge validates and stores the supplied structured data without generating or rewriting it.",
+    description: "Save a complete AI-authored presentation. The connected AI client is the author and designer: decide the presentation type, teaching approach, content, slide order, layout, typography, colors, diagrams, charts, images, speaker notes, and citations. Supply design as an open JSON object (for example aspect_ratio, theme, typography) and each slide content as an open JSON object, normally with an elements array. Supported viewer element types include text, heading, list, image, table, quote, callout, divider, flow, chart, equation, and shape; each element may include a style object. Citations should identify document_id and page/slide location. ContextForge only validates and stores supplied data; it does not generate, summarize, rewrite, or redesign it. Maximum 200 slides and 900,000 characters per presentation.",
     inputSchema: z.object({
       title: z.string().trim().min(1).max(200),
       description: z.string().max(2000).optional(),
