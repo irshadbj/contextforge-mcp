@@ -81,4 +81,4 @@ The tools return a presentation ID after a successful create. The AI must not cl
 
 ## Implementation status
 
-The first implementation milestone provides the D1 schema and MCP persistence tools. The dashboard library/viewer, rendering primitives, and PPTX/PDF/standalone HTML export are subsequent milestones. Do not describe those later capabilities as available until implemented and tested.
+The first implementation includes the D1 schema, MCP persistence tools, authenticated dashboard library API, browser presentation library/viewer, slide navigation, speaker notes, citations, and canonical JSON download. The renderer currently supports common content primitives (text, lists, images, tables, quotes/callouts, flow steps, simple bar charts, equations, and shapes); unknown element types remain preserved in stored JSON and are identified in the viewer. PPTX, PDF, and standalone HTML export engines are not yet implemented. Do not describe those formats as available until implemented and tested.
