@@ -5,6 +5,7 @@ import pdfWorker from "pdfjs-dist/legacy/build/pdf.worker.mjs?url";
 import JSZip from "jszip";
 import * as XLSX from "xlsx";
 import GoogleDrivePanel from "./GoogleDrivePanel";
+import PresentationLibrary from "./PresentationLibrary";
 
 (pdfjsLib as typeof pdfjsLib & { GlobalWorkerOptions: { workerSrc: string } }).GlobalWorkerOptions.workerSrc = pdfWorker;
 
@@ -249,6 +250,7 @@ async function extractSections(file: File): Promise<Section[]> {
 }
 export default function Home() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
+  const [activeView, setActiveView] = useState<"library" | "presentations">("library");
   const [password, setPassword] = useState("");
   const [documents, setDocuments] = useState<DocumentRow[]>([]);
   const [collections, setCollections] = useState<CollectionRow[]>([]);
@@ -479,6 +481,19 @@ export default function Home() {
         {message && <p className="notice">{message}</p>}
         <p className="small muted">Set DASHBOARD_PASSWORD as a Cloudflare Worker secret.</p>
       </section>
+    </main>
+  );
+
+  if (activeView === "presentations") return (
+    <main className="shell">
+      <header className="topbar">
+        <a className="brandLink" href="/" aria-label="ContextForge home"><span className="brandMark">CF</span><span className="brandText">ContextForge</span></a>
+        <button className="secondary presentationNavButton" onClick={() => setActiveView("presentations")}>Presentations</button>
+        <button className="secondary presentationNavButton" onClick={() => setActiveView("library")}>Study library</button>
+        <button className="logoutButton" onClick={logout}><span aria-hidden="true">↗</span> Sign out</button>
+      </header>
+      <PresentationLibrary />
+      <footer className="footer"><span>ContextForge · AI-authored presentation storage and viewer.</span><a href="/mcp" target="_blank" rel="noreferrer">MCP endpoint ↗</a></footer>
     </main>
   );
 
