@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { CSSProperties } from "react";
+import { exportPresentationHtml, exportPresentationPptx, printPresentationPdf } from "./presentationExport";
 
 type Slide = {
   slide_id: string;
@@ -92,6 +93,8 @@ export default function PresentationLibrary() {
   const [notes, setNotes] = useState(false);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
+  const [exportBusy, setExportBusy] = useState("");
+  const [exportMessage, setExportMessage] = useState("");
 
   async function load() {
     setBusy(true); setError("");
@@ -128,6 +131,33 @@ export default function PresentationLibrary() {
       await load();
     } catch (e) { setError(e instanceof Error ? e.message : "Could not delete presentation."); }
   }
+
+  async function exportPptx() {
+    if (!selected) return;
+    setExportBusy("pptx"); setError(""); setExportMessage("");
+    try {
+      await exportPresentationPptx(selected);
+      setExportMessage("PowerPoint file generated. Text, tables and diagrams are editable PowerPoint objects where supported.");
+    } catch (e) { setError(e instanceof Error ? e.message : "PowerPoint export failed."); }
+    finally { setExportBusy(""); }
+  }
+  async function exportHtml() {
+    if (!selected) return;
+    setExportBusy("html"); setError(""); setExportMessage("");
+    try {
+      await exportPresentationHtml(selected);
+      setExportMessage("Standalone HTML downloaded with presentation styles and embedded images.");
+    } catch (e) { setError(e instanceof Error ? e.message : "HTML export failed."); }
+    finally { setExportBusy(""); }
+  }
+  function exportPdf() {
+    if (!selected) return;
+    setError(""); setExportMessage("");
+    try {
+      printPresentationPdf(selected);
+      setExportMessage("Print dialog opened. Choose “Save as PDF” as the destination to create the PDF file.");
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not open the PDF print view."); }
+  }
   useEffect(() => {
     if (!selected || overview) return;
     const onKey = (event: KeyboardEvent) => {
@@ -145,8 +175,13 @@ export default function PresentationLibrary() {
         <button className="secondary" onClick={() => setSelected(null)}>← All presentations</button>
         <div className="presentationToolbarTitle"><strong>{selected.title}</strong><span>{selected.presentation_type || "AI-authored presentation"} · {selected.slides.length} slides · revision {selected.revision}</span></div>
         <button className="secondary" onClick={() => setOverview(value => !value)}>{overview ? "Close overview" : "Slide overview"}</button>
+        <button className="secondary" disabled={!!exportBusy} onClick={() => void exportPptx()}>{exportBusy === "pptx" ? "Preparing PPTX…" : "Export PPTX"}</button>
+        <button className="secondary" disabled={!!exportBusy} onClick={() => void exportHtml()}>{exportBusy === "html" ? "Preparing HTML…" : "Export HTML"}</button>
+        <button className="secondary" disabled={!!exportBusy} onClick={exportPdf}>Print / Save PDF</button>
         <button className="secondary" onClick={() => downloadJson(selected, (selected.title || "presentation").replace(/[^a-z0-9-_]+/gi,"-").toLowerCase() + ".json")}>Export JSON</button>
       </div>
+      {error && <div className="notice">{error}</div>}
+      {exportMessage && <div className="notice">{exportMessage}</div>}
       {overview ? <div className="presentationOverview">{selected.slides.map((item, i) => <button className={"presentationThumb " + (i === index ? "active" : "")} key={item.slide_id} onClick={() => { setIndex(i); setOverview(false); }}><span>{String(i + 1).padStart(2,"0")}</span><strong>{item.title || item.content?.title || "Slide " + (i + 1)}</strong><small>{item.layout}</small></button>)}</div> :
         <div className="presentationStage" style={{ ...stageStyle, aspectRatio: String(selected.design?.aspect_ratio || "16/9").replace(":","/") }}>
           <div className="presentationSlideMeta"><span>{selected.title}</span><span>{index + 1} / {selected.slides.length}</span></div>
