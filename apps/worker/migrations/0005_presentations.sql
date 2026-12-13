@@ -17,7 +17,7 @@ CREATE INDEX IF NOT EXISTS presentations_title_idx
   ON presentations(title);
 
 CREATE TABLE IF NOT EXISTS presentation_slides (
-  slide_id TEXT PRIMARY KEY,
+  slide_id TEXT NOT NULL,
   presentation_id TEXT NOT NULL REFERENCES presentations(id) ON DELETE CASCADE,
   position INTEGER NOT NULL CHECK (position >= 0),
   title TEXT,
@@ -27,8 +27,8 @@ CREATE TABLE IF NOT EXISTS presentation_slides (
   citations_json TEXT NOT NULL DEFAULT '[]',
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-  UNIQUE(presentation_id, position),
-  UNIQUE(presentation_id, slide_id)
+  PRIMARY KEY(presentation_id, slide_id),
+  UNIQUE(presentation_id, position)
 );
 CREATE INDEX IF NOT EXISTS presentation_slides_order_idx
   ON presentation_slides(presentation_id, position);
