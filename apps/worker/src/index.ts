@@ -360,6 +360,42 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
     const missing=required.filter(name=>!present.includes(name));
     return json({status:missing.length?"degraded":"ok",service:"ContextForge MCP",database_binding:"DB",database_accessible:true,required_tables:required,present_tables:present,missing_tables:missing,migration_file:"apps/worker/migrations/0005_presentations.sql",action:missing.length?"Apply pending D1 migrations to the database bound as DB.":"No missing required tables detected.",request_id:requestId},missing.length?503:200);
   }
+  if(path==="/api/presentations"&&request.method==="POST") {
+    const body=await request.json().catch(()=>null) as {title?:string;description?:string;presentation_type?:string;source_document_ids?:string[];design?:Record<string,unknown>;slides?:Array<{slide_id?:string;title?:string;layout?:string;content?:Record<string,unknown>;speaker_notes?:string;citations?:Record<string,unknown>[]}>}|null;
+    if(!body||typeof body.title!=="string"||!body.title.trim()||!Array.isArray(body.slides)||body.slides.length<1||body.slides.length>200) return errorResponse("A presentation title and between 1 and 200 slides are required.",400,requestId,"INVALID_PRESENTATION_JSON","Choose a valid ContextForge presentation JSON export.");
+    if(body.title.trim().length>200||typeof body.description==="string"&&body.description.length>2000||typeof body.presentation_type==="string"&&body.presentation_type.length>120) return errorResponse("Presentation metadata exceeds the allowed length.",400,requestId,"PRESENTATION_METADATA_TOO_LONG");
+    const sources=Array.isArray(body.source_document_ids)?[...new Set(body.source_document_ids)]:[];
+    if(sources.length>100||sources.some(id=>typeof id!=="string"||!/^[0-9a-f-]{36}$/i.test(id))) return errorResponse("Source document references must be valid UUIDs (maximum 100).",400,requestId,"INVALID_SOURCE_REFERENCES");
+    for(let i=0;i<sources.length;i+=80) {
+      const batch=sources.slice(i,i+80);
+      const found=await env.DB.prepare("SELECT id FROM documents WHERE id IN ("+batch.map(()=>"?").join(",")+")").bind(...batch).all<{id:string}>();
+      const existing=new Set((found.results||[]).map(row=>row.id));
+      if(batch.some(id=>!existing.has(id))) return errorResponse("One or more referenced source documents do not exist in this library.",422,requestId,"SOURCE_DOCUMENT_NOT_FOUND","Remove unavailable source references or import a presentation without them.");
+    }
+    const design=body.design&&typeof body.design==="object"&&!Array.isArray(body.design)?body.design:{};
+    const ids=new Set<string>();
+    const slides=body.slides.map((slide,i)=>{
+      if(!slide||typeof slide!=="object"||!slide.content||typeof slide.content!=="object"||Array.isArray(slide.content)) throw new Error("Slide "+(i+1)+" must contain a content object.");
+      const slideId=typeof slide.slide_id==="string"&&slide.slide_id.trim()?slide.slide_id.trim():crypto.randomUUID();
+      if(slideId.length>100||ids.has(slideId)) throw new Error("Slide IDs must be unique and no longer than 100 characters.");
+      ids.add(slideId);
+      if(typeof slide.title==="string"&&slide.title.length>300||typeof slide.layout==="string"&&slide.layout.length>100||typeof slide.speaker_notes==="string"&&slide.speaker_notes.length>20000) throw new Error("Slide "+(i+1)+" exceeds a field length limit.");
+      const citations=Array.isArray(slide.citations)?slide.citations:[];
+      if(citations.length>50||citations.some(item=>!item||typeof item!=="object"||Array.isArray(item))) throw new Error("Slide "+(i+1)+" has invalid citations (maximum 50).");
+      const contentJson=JSON.stringify(slide.content),citationsJson=JSON.stringify(citations);
+      if(contentJson.length>200000) throw new Error("Slide "+(i+1)+" content exceeds 200,000 characters.");
+      return {slide_id:slideId,position:i,title:typeof slide.title==="string"?slide.title.trim()||null:null,layout:typeof slide.layout==="string"&&slide.layout?slide.layout:"default",content_json:contentJson,speaker_notes:typeof slide.speaker_notes==="string"?slide.speaker_notes:null,citations_json:citationsJson};
+    });
+    const designJson=JSON.stringify(design);
+    const total=designJson.length+slides.reduce((sum,slide)=>sum+slide.content_json.length+slide.citations_json.length+(slide.speaker_notes?.length||0),0);
+    if(total>900000) return errorResponse("The complete presentation exceeds the 900,000-character storage limit.",413,requestId,"PRESENTATION_TOO_LARGE","Reduce the JSON file size or split the presentation.");
+    const id=crypto.randomUUID();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO presentations(id,title,description,presentation_type,source_document_ids_json,design_json) VALUES(?,?,?,?,?,?)").bind(id,body.title.trim(),body.description||null,body.presentation_type||null,JSON.stringify(sources),designJson),
+      ...slides.map(slide=>env.DB.prepare("INSERT INTO presentation_slides(slide_id,presentation_id,position,title,layout,content_json,speaker_notes,citations_json) VALUES(?,?,?,?,?,?,?,?)").bind(slide.slide_id,id,slide.position,slide.title,slide.layout,slide.content_json,slide.speaker_notes,slide.citations_json))
+    ]);
+    return json({presentation_id:id,title:body.title.trim(),slide_count:slides.length,revision:1,imported:true},201);
+  }
   if(path==="/api/presentations"&&request.method==="GET") {
     const url=new URL(request.url);
     const query=(url.searchParams.get("q")||"").trim().slice(0,200);
