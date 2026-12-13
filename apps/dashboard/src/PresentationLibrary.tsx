@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { exportPresentationHtml, exportPresentationPptx, printPresentationPdf } from "./presentationExport";
 
@@ -95,6 +95,8 @@ export default function PresentationLibrary() {
   const [error, setError] = useState("");
   const [exportBusy, setExportBusy] = useState("");
   const [exportMessage, setExportMessage] = useState("");
+  const [importBusy, setImportBusy] = useState(false);
+  const importInput = useRef<HTMLInputElement>(null);
 
   async function load() {
     setBusy(true); setError("");
@@ -130,6 +132,43 @@ export default function PresentationLibrary() {
       if (selected?.id === item.id) setSelected(null);
       await load();
     } catch (e) { setError(e instanceof Error ? e.message : "Could not delete presentation."); }
+  }
+
+  async function importJson(file: File) {
+    setImportBusy(true); setError(""); setExportMessage("");
+    try {
+      if (file.size > 1_000_000) throw new Error("The JSON file exceeds the 1 MB import limit.");
+      const parsed = JSON.parse(await file.text());
+      const value = parsed?.presentation && typeof parsed.presentation === "object" ? parsed.presentation : parsed;
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("The JSON root must be a presentation object.");
+      if (typeof value.title !== "string" || !value.title.trim()) throw new Error("The presentation JSON must include a non-empty title.");
+      if (!Array.isArray(value.slides) || value.slides.length < 1 || value.slides.length > 200) throw new Error("The presentation must contain between 1 and 200 slides.");
+      const payload = {
+        title: value.title.trim(),
+        description: typeof value.description === "string" ? value.description : undefined,
+        presentation_type: typeof value.presentation_type === "string" ? value.presentation_type : undefined,
+        source_document_ids: Array.isArray(value.source_document_ids) ? value.source_document_ids : [],
+        design: value.design && typeof value.design === "object" && !Array.isArray(value.design) ? value.design : {},
+        slides: value.slides.map((slide: any, i: number) => ({
+          slide_id: typeof slide?.slide_id === "string" ? slide.slide_id : undefined,
+          title: typeof slide?.title === "string" ? slide.title : undefined,
+          layout: typeof slide?.layout === "string" && slide.layout ? slide.layout : "default",
+          content: slide?.content && typeof slide.content === "object" && !Array.isArray(slide.content) ? slide.content : {},
+          speaker_notes: typeof slide?.speaker_notes === "string" ? slide.speaker_notes : undefined,
+          citations: Array.isArray(slide?.citations) ? slide.citations : []
+        }))
+      };
+      const result = await api<{presentation_id: string; title: string; slide_count: number}>("/api/presentations", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload)
+      });
+      setExportMessage("Imported “" + result.title + "” (" + result.slide_count + " slides).");
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not import the JSON presentation.");
+    } finally {
+      setImportBusy(false);
+      if (importInput.current) importInput.current.value = "";
+    }
   }
 
   async function exportPptx() {
@@ -200,9 +239,10 @@ export default function PresentationLibrary() {
   }
 
   return <section className="presentationStudio">
-    <div className="presentationLibraryHead"><div><p className="eyebrow">AI-AUTHORED PRESENTATIONS</p><h1>Presentation library</h1><p className="muted">Presentations created and maintained by your connected MCP AI client.</p></div><button className="secondary" onClick={() => void load()} disabled={busy}>Refresh</button></div>
+    <div className="presentationLibraryHead"><div><p className="eyebrow">AI-AUTHORED PRESENTATIONS</p><h1>Presentation library</h1><p className="muted">Presentations created and maintained by your connected MCP AI client.</p></div><div className="presentationLibraryActions"><input ref={importInput} type="file" accept=".json,application/json" hidden onChange={event => { const file = event.target.files?.[0]; if (file) void importJson(file); }}/><button className="secondary" onClick={() => importInput.current?.click()} disabled={importBusy}>{importBusy ? "Importing…" : "Import JSON"}</button><button className="secondary" onClick={() => void load()} disabled={busy}>Refresh</button></div></div>
     <input className="searchInput" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search presentations by title, type or description…"/>
     {error && <div className="notice">{error}</div>}
+    {exportMessage && <div className="notice">{exportMessage}</div>}
     {busy ? <div className="empty">Loading presentations…</div> : filtered.length ? <div className="presentationCards">{filtered.map(item => <article className="presentationCard" key={item.id}><div className="presentationCardIcon">▤</div><div className="presentationCardBody"><h2>{item.title}</h2><p>{item.description || "No description supplied."}</p><div className="presentationCardMeta"><span>{item.presentation_type || "AI-selected format"}</span><span>{item.slide_count} slides</span><span>Revision {item.revision}</span></div><small className="muted">Updated {new Date(item.updated_at).toLocaleString()}</small></div><div className="presentationCardActions"><button onClick={() => void open(item)}>View</button><button className="secondary dangerButton" onClick={() => void remove(item)}>Delete</button></div></article>)}</div> : <div className="presentationEmpty"><div>▤</div><h2>No presentations saved yet</h2><p>Ask your connected AI client to read resources, design a presentation, and save it using the ContextForge MCP presentation tools.</p></div>}
   </section>;
 }
