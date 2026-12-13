@@ -200,7 +200,6 @@ export function registerPresentationTools(server: McpServer, env: PresentationEn
       content: z.record(z.string(), z.unknown()).optional(),
       speaker_notes: z.string().max(20000).nullable().optional(),
       citations: z.array(citationSchema).max(50).optional(),
-      position: z.number().int().min(0).max(199).optional()
     })
   }, async (args) => {
     try {
@@ -211,7 +210,6 @@ export function registerPresentationTools(server: McpServer, env: PresentationEn
       if (args.content !== undefined) { fields.push("content_json=?"); values.push(serialized(args.content,"Slide content",200_000)); }
       if (args.speaker_notes !== undefined) { fields.push("speaker_notes=?"); values.push(args.speaker_notes); }
       if (args.citations !== undefined) { fields.push("citations_json=?"); values.push(serialized(args.citations,"Slide citations",50_000)); }
-      if (args.position !== undefined) { fields.push("position=?"); values.push(args.position); }
       if (!fields.length) return failure("Supply at least one slide field to update.");
       fields.push("updated_at=datetime('now')");
       values.push(args.presentation_id,args.slide_id);
