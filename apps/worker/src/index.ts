@@ -370,7 +370,7 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
     const rows=await (query?stmt.bind("%"+query+"%","%"+query+"%","%"+query+"%",limit):stmt.bind(limit)).all();
     return json({presentations:rows.results||[]});
   }
-  const presentationMatch=path.match(/^\\/api\\/presentations\\/([0-9a-f-]{36})$/i);
+  const presentationMatch=path.match(/^\/api\/presentations\/([0-9a-f-]{36})$/i);
   if(presentationMatch&&request.method==="GET") {
     const presentation=await env.DB.prepare("SELECT id,title,description,presentation_type,source_document_ids_json,design_json,revision,created_at,updated_at FROM presentations WHERE id=?").bind(presentationMatch[1]).first<Record<string,unknown>>();
     if(!presentation) return errorResponse("The requested presentation was not found.",404,requestId,"PRESENTATION_NOT_FOUND","Refresh the presentation library and select an existing presentation.");
