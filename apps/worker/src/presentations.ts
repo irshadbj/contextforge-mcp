@@ -164,7 +164,7 @@ export function registerPresentationTools(server: McpServer, env: PresentationEn
     })
   }, async (args) => {
     try {
-      const exists = await env.DB.prepare("SELECT id FROM presentations WHERE id=?").bind(args.presentation_id).first();
+      const exists = await env.DB.prepare("SELECT id,length(design_json) AS design_length FROM presentations WHERE id=?").bind(args.presentation_id).first<{id:string;design_length:number}>();
       if (!exists) return failure("Presentation not found.");
       const fields: string[] = [];
       const values: unknown[] = [];
@@ -180,8 +180,8 @@ export function registerPresentationTools(server: McpServer, env: PresentationEn
       if (args.slides === undefined) await update.run();
       else {
         const slides = normalizeSlides(args.slides);
-        const total = slides.reduce((sum, slide) => sum + slide.content_json.length + slide.citations_json.length + (slide.speaker_notes?.length || 0), 0);
-        if (total > 900_000) throw new Error("The replacement slides exceed the 900,000-character storage limit.");
+        const total = Number(exists.design_length || 0) + slides.reduce((sum, slide) => sum + slide.content_json.length + slide.citations_json.length + (slide.speaker_notes?.length || 0), 0);
+        if (total > 900_000) throw new Error("The replacement presentation exceeds the 900,000-character storage limit.");
         await env.DB.batch([update,env.DB.prepare("DELETE FROM presentation_slides WHERE presentation_id=?").bind(args.presentation_id),...slideStatements(env,args.presentation_id,slides)]);
       }
       return result({ updated: true, presentation_id: args.presentation_id, slides_replaced: args.slides !== undefined, revision_incremented: true });
@@ -203,13 +203,24 @@ export function registerPresentationTools(server: McpServer, env: PresentationEn
     })
   }, async (args) => {
     try {
+      const current = await env.DB.prepare("SELECT content_json,citations_json,speaker_notes FROM presentation_slides WHERE presentation_id=? AND slide_id=?")
+        .bind(args.presentation_id,args.slide_id).first<{content_json:string;citations_json:string;speaker_notes:string|null}>();
+      if (!current) return failure("Slide not found in the specified presentation.");
+      const nextContent = args.content !== undefined ? serialized(args.content,"Slide content",200_000) : current.content_json;
+      const nextCitations = args.citations !== undefined ? serialized(args.citations,"Slide citations",50_000) : current.citations_json;
+      const nextNotes = args.speaker_notes !== undefined ? args.speaker_notes : current.speaker_notes;
+      const sizeRow = await env.DB.prepare("SELECT length(p.design_json)+COALESCE(SUM(length(s.content_json)+length(s.citations_json)+length(COALESCE(s.speaker_notes,''))),0) AS total FROM presentations p LEFT JOIN presentation_slides s ON s.presentation_id=p.id WHERE p.id=? GROUP BY p.id")
+        .bind(args.presentation_id).first<{total:number}>();
+      const oldSize = current.content_json.length + current.citations_json.length + (current.speaker_notes?.length || 0);
+      const newSize = nextContent.length + nextCitations.length + (nextNotes?.length || 0);
+      if (Number(sizeRow?.total || 0) - oldSize + newSize > 900_000) return failure("The updated presentation would exceed the 900,000-character storage limit.");
       const fields: string[] = [];
       const values: unknown[] = [];
       if (args.title !== undefined) { fields.push("title=?"); values.push(args.title); }
       if (args.layout !== undefined) { fields.push("layout=?"); values.push(args.layout); }
-      if (args.content !== undefined) { fields.push("content_json=?"); values.push(serialized(args.content,"Slide content",200_000)); }
-      if (args.speaker_notes !== undefined) { fields.push("speaker_notes=?"); values.push(args.speaker_notes); }
-      if (args.citations !== undefined) { fields.push("citations_json=?"); values.push(serialized(args.citations,"Slide citations",50_000)); }
+      if (args.content !== undefined) { fields.push("content_json=?"); values.push(nextContent); }
+      if (args.speaker_notes !== undefined) { fields.push("speaker_notes=?"); values.push(nextNotes); }
+      if (args.citations !== undefined) { fields.push("citations_json=?"); values.push(nextCitations); }
       if (!fields.length) return failure("Supply at least one slide field to update.");
       fields.push("updated_at=datetime('now')");
       values.push(args.presentation_id,args.slide_id);
