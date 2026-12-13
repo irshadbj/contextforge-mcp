@@ -1,5 +1,3 @@
-import type { CSSProperties } from "react";
-
 export type ExportSlide = {
   slide_id: string;
   position: number;
@@ -92,15 +90,43 @@ function presentationHtml(presentation: ExportPresentation, printMode = false): 
 }
 function slidesLength(presentation: ExportPresentation) { return presentation.slides?.length || 0; }
 
-export function exportPresentationHtml(presentation: ExportPresentation) {
-  const html = presentationHtml(presentation, false);
+async function embedRemoteImages(presentation: ExportPresentation): Promise<ExportPresentation> {
+  const copy = JSON.parse(JSON.stringify(presentation)) as ExportPresentation;
+  for (const slide of copy.slides || []) {
+    const elements = Array.isArray(slide.content?.elements) ? slide.content.elements : Array.isArray(slide.content?.blocks) ? slide.content.blocks : [];
+    for (const element of elements) {
+      if (clean(element?.type).toLowerCase() !== "image") continue;
+      const src = clean(element.src || element.data_uri || element.url);
+      if (!/^https?:\\/\\//i.test(src)) continue;
+      let response: Response;
+      try { response = await fetch(src, { mode: "cors" }); }
+      catch { throw new Error("Could not embed a remote image in the standalone HTML file. The image host blocks browser access; replace it with an embedded image and try again."); }
+      if (!response.ok) throw new Error("A remote image returned HTTP " + response.status + " and could not be embedded in the standalone HTML file.");
+      const blob = await response.blob();
+      const data = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error("A remote image could not be converted for standalone HTML export."));
+        reader.readAsDataURL(blob);
+      });
+      element.src = data;
+      delete element.url;
+      delete element.data_uri;
+    }
+  }
+  return copy;
+}
+
+export async function exportPresentationHtml(presentation: ExportPresentation) {
+  const selfContained = await embedRemoteImages(presentation);
+  const html = presentationHtml(selfContained, false);
   const blob = new Blob([html], { type: "text/html;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
   anchor.download = fileStem(presentation.title) + ".html";
   anchor.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function printPresentationPdf(presentation: ExportPresentation) {
@@ -110,9 +136,14 @@ export function printPresentationPdf(presentation: ExportPresentation) {
   popup.document.open();
   popup.document.write(html);
   popup.document.close();
-  const print = () => { popup.focus(); popup.print(); };
-  if (popup.document.readyState === "complete") setTimeout(print, 250);
-  else popup.addEventListener("load", () => setTimeout(print, 250), { once: true });
+  const print = () => {
+    const images = Array.from(popup.document.images);
+    Promise.all(images.map(image => image.decode().catch(() => undefined))).then(() => {
+      setTimeout(() => { popup.focus(); popup.print(); }, 250);
+    });
+  };
+  if (popup.document.readyState === "complete") print();
+  else popup.addEventListener("load", print, { once: true });
 }
 
 export async function exportPresentationPptx(presentation: ExportPresentation) {
