@@ -2,6 +2,7 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { handleOAuth, isOAuthPath, validateOAuthBearer } from "./oauth";
 import { handleDriveApi, handleDriveCallback, scheduledDriveSync } from "./google-drive";
 import * as z from "zod/v4";
+import { registerPresentationTools } from "./presentations";
 
 interface Env {
   DB: D1Database;
@@ -249,6 +250,7 @@ async function deleteCollection(env:Env,id:string) {
 }
 function createMcpServer(env:Env,writable=false) {
   const server = new McpServer({name:env.APP_NAME||"ContextForge MCP",version:"1.0.0"});
+  registerPresentationTools(server,env,writable);
   server.registerTool("search_knowledge",{description:"Search study materials using D1 full-text keyword search. Returns relevant passages with document and page/slide citations.",inputSchema:z.object({query:z.string().min(2),limit:z.number().int().positive().optional()})},async({query,limit})=>({content:[{type:"text",text:JSON.stringify({query,search_type:"full_text_keyword",results:await search(env,query,limit)},null,2)}]}));
   server.registerTool("list_knowledge_documents",{description:"List uploaded study documents and indexing status.",inputSchema:z.object({collection:z.string().optional(),limit:z.number().int().positive().optional()})},async({collection,limit})=>{
     const sql="SELECT id,title,file_name,mime_type,file_size_bytes,status,collection,checksum,created_at,error_message FROM documents "+(collection?"WHERE collection=? ":"")+"ORDER BY created_at DESC"+(limit?" LIMIT ?":"");
@@ -352,11 +354,11 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
   if(!await session(request,env)) return errorResponse("Your session has expired or is not valid.",401,requestId,"AUTHENTICATION_REQUIRED","Sign in again, then repeat the operation.");
   if(path.startsWith("/api/drive/")) return handleDriveApi(request,env,path);
   if(path==="/api/diagnostics"&&request.method==="GET") {
-    const required=["collections","documents","knowledge_chunks","knowledge_chunks_fts","ingestion_jobs","google_drive_connections","google_drive_oauth_states","google_drive_sources","google_drive_sync_state"];
+    const required=["collections","documents","knowledge_chunks","knowledge_chunks_fts","ingestion_jobs","google_drive_connections","google_drive_oauth_states","google_drive_sources","google_drive_sync_state","presentations","presentation_slides"];
     const rows=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','view') ORDER BY name").all<{name:string}>();
     const present=(rows.results||[]).map(row=>row.name);
     const missing=required.filter(name=>!present.includes(name));
-    return json({status:missing.length?"degraded":"ok",service:"ContextForge MCP",database_binding:"DB",database_accessible:true,required_tables:required,present_tables:present,missing_tables:missing,migration_file:"apps/worker/migrations/0004_google_drive.sql",action:missing.length?"Apply pending D1 migrations to the database bound as DB.":"No missing required tables detected.",request_id:requestId},missing.length?503:200);
+    return json({status:missing.length?"degraded":"ok",service:"ContextForge MCP",database_binding:"DB",database_accessible:true,required_tables:required,present_tables:present,missing_tables:missing,migration_file:"apps/worker/migrations/0005_presentations.sql",action:missing.length?"Apply pending D1 migrations to the database bound as DB.":"No missing required tables detected.",request_id:requestId},missing.length?503:200);
   }
   if(path==="/api/collections"&&request.method==="GET") {
     const rows=await env.DB.prepare("SELECT id,name,description,created_at FROM collections ORDER BY name COLLATE NOCASE").all();
