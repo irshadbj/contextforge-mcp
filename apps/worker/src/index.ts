@@ -539,7 +539,7 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
     return json({id,name,description:typeof body?.description==="string"?body.description.trim().slice(0,500):null},201);
   }
   if(path==="/api/documents"&&request.method==="GET") {
-    const rows=await env.DB.prepare("SELECT d.id,d.title,d.file_name,d.file_size_bytes,d.status,d.collection,d.checksum,d.error_message,d.created_at,(SELECT COUNT(*) FROM knowledge_chunks c WHERE c.document_id=d.id AND c.job_id=d.active_job_id) AS passage_count FROM documents d ORDER BY d.created_at DESC").all();
+    const rows=await env.DB.prepare("SELECT d.id,d.title,d.file_name,d.file_size_bytes,d.status,d.collection,d.description,d.checksum,d.error_message,d.created_at,(SELECT COUNT(*) FROM knowledge_chunks c WHERE c.document_id=d.id AND c.job_id=d.active_job_id) AS passage_count FROM documents d ORDER BY d.created_at DESC").all();
     return json(rows.results||[]);
   }
   const documentMatch=path.match(/^\/api\/documents\/([0-9a-f-]{36})$/i);
