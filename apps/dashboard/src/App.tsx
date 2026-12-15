@@ -79,22 +79,23 @@ async function compressImage(blob: Blob, alt: string): Promise<ImageAsset | null
   // Skip an unsupported embedded image rather than failing the entire document.
   let bitmap: ImageBitmap;
   try { bitmap = await createImageBitmap(blob); } catch { return null; }
-  let scale = Math.min(1, 1200 / Math.max(bitmap.width, bitmap.height));
+  if (bitmap.width < 48 || bitmap.height < 48 || bitmap.width * bitmap.height < 4096) { bitmap.close(); return null; }
+  let scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d");
   if (!context) { bitmap.close(); return null; }
   let compressed: Blob | null = null;
-  for (let attempt = 0; attempt < 7; attempt++) {
+  for (let attempt = 0; attempt < 10; attempt++) {
     canvas.width = Math.max(1, Math.round(bitmap.width * scale));
     canvas.height = Math.max(1, Math.round(bitmap.height * scale));
     context.clearRect(0, 0, canvas.width, canvas.height);
     context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    compressed = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", Math.max(0.35, 0.72 - attempt * 0.06)));
-    if (compressed && compressed.size <= 150 * 1024) break;
-    scale *= 0.82;
+    compressed = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", Math.max(0.28, 0.84 - attempt * 0.055)));
+    if (compressed && compressed.size <= 190 * 1024) break;
+    scale *= 0.88;
   }
   bitmap.close();
-  if (!compressed || compressed.size > 150 * 1024) return null;
+  if (!compressed || compressed.size > 190 * 1024) return null;
   const dataUri = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader(); reader.onload = () => resolve(String(reader.result));
     reader.onerror = () => reject(new Error("Could not encode an embedded image."));
@@ -132,7 +133,7 @@ function richLinesFromXml(xml: string, family: "word" | "powerpoint"): RichLine[
     return { runs };
   }).filter((line) => line.runs.length);
 }
-async function extractSections(file: File): Promise<Section[]> {
+async function extractSections(file: File, options: { skipBackgroundImages: boolean }): Promise<Section[]> {
   const ext = file.name.split(".").pop()?.toLowerCase() || "";
   if (["jpg","jpeg","png","webp","gif"].includes(ext)) {
     const image = await compressImage(file, file.name);
@@ -189,13 +190,17 @@ async function extractSections(file: File): Promise<Section[]> {
       }
       const images: ImageAsset[] = [];
       let skippedImages = 0;
+      const backgroundIds = new Set<string>();
+      if (options.skipBackgroundImages) for (const background of xml.matchAll(/<p:bg\b[\s\S]*?<\/p:bg>/g)) for (const imageRef of background[0].matchAll(/\br:embed="([^"]+)"/g)) backgroundIds.add(imageRef[1]);
+      const seenImageData = new Set<string>();
       for (const ref of xml.matchAll(/\br:embed="([^"]+)"/g)) {
+        if (backgroundIds.has(ref[1])) { skippedImages++; continue; }
         const mediaPath = rels.get(ref[1]);
         if (!mediaPath || !zip.file(mediaPath)) continue;
         const image = await compressImage(await zip.file(mediaPath)!.async("blob"), "Slide " + slide + " image");
-        if (image) images.push(image);
+        if (image && !seenImageData.has(image.data_uri)) { images.push(image); seenImageData.add(image.data_uri); }
         else skippedImages++;
-        if (images.length >= 12) break;
+        if (images.length >= 20) break;
       }
       const imageNote = skippedImages
         ? "\nNote: " + skippedImages + " embedded image(s) were skipped because this browser cannot decode their format."
@@ -254,7 +259,7 @@ async function extractOcrText(sections:Section[]):Promise<OcrResult> {
   const candidates=sections.flatMap((section,sectionIndex)=>(section.images||[]).map((image,imageIndex)=>({sectionIndex,imageIndex,image})));
   const result:OcrResult={processed:0,failed:0,skipped:0,characters:0};
   if(!candidates.length) return result;
-  const maxImages=40;
+  const maxImages=60;
   result.skipped=Math.max(0,candidates.length-maxImages);
   let worker:Awaited<ReturnType<typeof createWorker>>|null=null;
   try {
@@ -286,6 +291,8 @@ export default function Home() {
   const [documents, setDocuments] = useState<DocumentRow[]>([]);
   const [collections, setCollections] = useState<CollectionRow[]>([]);
   const [files, setFiles] = useState<File[]>([]);
+  const [skipBackgroundImages, setSkipBackgroundImages] = useState(true);
+  const [uploadLogs, setUploadLogs] = useState<string[]>([]);
   const [collection, setCollection] = useState("Unsorted");
   const [newCollection, setNewCollection] = useState("");
   const [showCreateCollection, setShowCreateCollection] = useState(false);
@@ -331,13 +338,18 @@ export default function Home() {
     finally { setBusy(false); }
   }
 
+  function logUpload(entry: string) { setUploadLogs((current) => [...current, new Date().toLocaleTimeString() + " · " + entry].slice(-250)); }
+
   async function uploadOne(file: File): Promise<string> {
-    if (file.size > 25 * 1024 * 1024) throw new Error("Maximum upload size is 25 MB.");
+    if (file.size > 50 * 1024 * 1024) throw new Error("Maximum upload size is 50 MB.");
     const driveFileId=(file as File & {driveFileId?:string}).driveFileId;
     let stage = "Local file extraction";
     try {
       setMessage("Extracting " + file.name + " (" + formatBytes(file.size) + ") locally in your browser…");
-      const sections = await extractSections(file);
+      logUpload("Started extraction: " + file.name + " (" + formatBytes(file.size) + ").");
+      const sections = await extractSections(file, { skipBackgroundImages });
+      const extractedImages = sections.reduce((sum, section) => sum + (section.images?.length || 0), 0);
+      logUpload("Extracted " + sections.length + " sections and " + extractedImages + " candidate images from " + file.name + ".");
       setMessage("Extracted document content. Running local OCR on embedded images in " + file.name + "…");
       const ocrResult = await extractOcrText(sections);
       const total = sections.reduce((sum, section) => sum + section.text.length + (section.ocr_text?.length || 0), 0);
@@ -345,14 +357,19 @@ export default function Home() {
       const skippedImageCount = sections.reduce((sum, section) => sum + Number(section.text.match(/Note: (\d+) embedded image\(s\) were skipped/)?.[1] || 0), 0);
       const imageWarning = skippedImageCount ? " " + skippedImageCount + " embedded image(s) skipped (unsupported browser format)." : "";
       const ocrWarning = ocrResult.failed || ocrResult.skipped ? " OCR: " + ocrResult.processed + " image(s) processed, " + ocrResult.failed + " failed, " + ocrResult.skipped + " skipped." : (ocrResult.processed ? " OCR: " + ocrResult.processed + " image(s) processed." : "");
-      if (!sections.length || total > 500_000) throw new Error("No usable content was found, or extracted text exceeds the 500,000-character indexing limit.");
-      if (imageBytes > 1_700_000) throw new Error("Embedded images exceed the 1.7 MB per-document storage budget after compression. Split the source document or remove a few images.");
+      logUpload("OCR completed for " + file.name + ": " + ocrResult.processed + " processed, " + ocrResult.failed + " failed, " + ocrResult.skipped + " skipped; " + ocrResult.characters + " OCR characters.");
+      logUpload("Compression summary for " + file.name + ": " + extractedImages + " images, " + formatBytes(imageBytes) + " combined image payload, " + formatBytes(total) + " extracted text/OCR characters.");
+      if (!sections.length || total > 1_000_000) throw new Error("No usable content was found, or extracted text exceeds the 1,000,000-character indexing limit.");
+      if (imageBytes > 4_500_000) throw new Error("Embedded images still exceed the 4.5 MB per-document image budget after advanced compression. Remove decorative images or split the document.");
       stage = "Saving document details to D1";
       setMessage("Saving " + file.name + " (" + formatBytes(file.size) + "); the original file stays on your device…");
       const checksum = await checksumFile(file);
+      const indexingNotes = [skippedImageCount ? skippedImageCount + " embedded images skipped (unsupported formats or selected background/decorative content)" : "", ocrResult.failed ? ocrResult.failed + " OCR image(s) failed" : "", ocrResult.skipped ? ocrResult.skipped + " image(s) exceeded the OCR processing cap" : ""].filter(Boolean);
+      const description = indexingNotes.length ? "Indexing notes: " + indexingNotes.join("; ") + "." : "All extracted text and supported images were submitted for indexing.";
+      logUpload("Prepared indexing report for " + file.name + ": " + description);
       const response = await fetch("/api/upload", {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ file_name: file.name, file_size_bytes: file.size, collection, checksum })
+        body: JSON.stringify({ file_name: file.name, file_size_bytes: file.size, collection, checksum, description })
       });
       let passageCount = 0;
       if (response.status === 409) {
@@ -365,9 +382,10 @@ export default function Home() {
         stage = strategy === "merge" ? "Merging duplicate document" : "Replacing duplicate document";
         const merged = await fetch("/api/documents/" + encodeURIComponent(duplicate.id) + "/duplicate", {
           method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ sections, strategy, file_name: file.name, file_size_bytes: file.size, checksum, collection })
+          body: JSON.stringify({ sections, strategy, file_name: file.name, file_size_bytes: file.size, checksum, collection, description })
         });
         const result = await readJson<{ chunks?: number }>(merged);
+        logUpload("Saved duplicate strategy " + strategy + " for " + file.name + ".");
         passageCount = result.chunks || 0;
         if (driveFileId) await readJson(await fetch("/api/drive/attach",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({drive_file_id:driveFileId,document_id:duplicate.id})}));
         await Promise.all([loadDocuments(), loadCollections()]);
@@ -381,12 +399,14 @@ export default function Home() {
           body: JSON.stringify({ document_id: data.document.id, sections })
         });
         const result = await readJson<{ chunks?: number }>(indexed);
+        logUpload("Indexing completed for " + file.name + ": " + (result.chunks || 0) + " searchable passages.");
         passageCount = result.chunks || 0;
         if (driveFileId) await readJson(await fetch("/api/drive/attach",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({drive_file_id:driveFileId,document_id:data.document.id})}));
         await Promise.all([loadDocuments(), loadCollections()]);
         return "Indexed " + file.name + " (" + formatBytes(file.size) + " · " + passageCount + " searchable passages)." + imageWarning + ocrWarning;
       }
     } catch (error) {
+      logUpload("FAILED " + file.name + ": " + (error instanceof Error ? error.message : "Unexpected error."));
       await loadDocuments().catch(() => undefined);
       throw new Error(stage + " failed for " + file.name + ": " + (error instanceof Error ? error.message : "Unexpected upload or indexing error."));
     }
@@ -396,6 +416,7 @@ export default function Home() {
     event.preventDefault();
     if (!files.length || busy) return;
     setBusy(true);
+    setUploadLogs([]);
     setProcessingId("upload");
     const results: string[] = [];
     const failedFiles: File[] = [];
@@ -403,6 +424,7 @@ export default function Home() {
       for (let index = 0; index < files.length; index++) {
         const current = files[index];
         setMessage("Processing file " + (index + 1) + " of " + files.length + ": " + current.name + " (" + formatBytes(current.size) + ")");
+        logUpload("Queue " + (index + 1) + "/" + files.length + ": " + current.name + ".");
         try {
           results.push(await uploadOne(current));
         } catch (error) {
@@ -413,6 +435,7 @@ export default function Home() {
       setFiles(failedFiles);
       await Promise.all([loadDocuments(), loadCollections()]);
       setMessage(results.join("\n"));
+      logUpload("Upload queue finished: " + (files.length - failedFiles.length) + " indexed, " + failedFiles.length + " failed.");
     } finally {
       setBusy(false);
       setProcessingId("");
@@ -547,9 +570,11 @@ export default function Home() {
           <select aria-label="Collection" value={collection} onChange={(event) => setCollection(event.target.value)}>{collections.map((item) => <option key={item.id} value={item.name}>{item.name}</option>)}</select>
           <button disabled={busy || !files.length || !collections.length}>{busy ? "Processing…" : "Extract and index " + (files.length ? files.length + " file(s)" : "")}</button>
         </form>
-        <p className="small muted">Maximum local file size: 25 MB; extracted text and OCR limit: 500,000 characters. The original file never leaves your device. Extracted text, OCR text and compressed page/slide images are processed in your browser; only these extracted sections and document details are sent to the server. English OCR runs locally for up to 40 images per file and requires network access to download the OCR engine and language data.</p>
+        <p className="small muted">Maximum local file size: 50 MB; extracted text/OCR limit: 1,000,000 characters; compressed images: up to 4.5 MB per document. The original file stays in your browser. Images are resized and adaptively JPEG-compressed before indexing. English OCR processes up to 60 images per file.</p>
+        <label className="small uploadOption"><input type="checkbox" checked={skipBackgroundImages} onChange={(event) => setSkipBackgroundImages(event.target.checked)} /> Skip PowerPoint slide-background images (usually decorative). Disable this to preserve all background images.</label>
       </section>
       {message && <section className="notice" aria-live="polite"><strong>Upload &amp; indexing status</strong><p>{message}</p></section>}
+      {uploadLogs.length > 0 && <section className="uploadLog panel"><div className="uploadLogHeader"><strong>File processing log</strong><button type="button" className="miniButton" onClick={() => setUploadLogs([])}>Clear log</button></div><ol>{uploadLogs.map((entry,index) => <li key={index}>{entry}</li>)}</ol></section>}
       <section className="librarySection">
         <div className="libraryToolbar">
           <div className="toolbar">
@@ -587,7 +612,7 @@ export default function Home() {
           {filtered.length === 0 && <div className="empty">No documents found.</div>}
         </div>
       </section>
-      {previewDocument && <div className="previewBackdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPreviewDocument(null); }}><section className="previewDialog" role="dialog" aria-modal="true" aria-label={"Preview " + previewDocument.file_name}><header className="previewHeader"><div className="previewHeading"><span className="previewKicker">DOCUMENT PREVIEW</span><h2>{previewDocument.file_name}</h2><span className="muted small">{previewDocument.collection} · {formatBytes(previewDocument.file_size_bytes)}</span></div><button type="button" className="previewClose" onClick={() => setPreviewDocument(null)} aria-label="Close preview">×</button></header><div className="previewBody">{previewBusy ? <div className="empty">Loading document content…</div> : previewError ? <div className="notice">{previewError}</div> : previewSections.length ? previewSections.map((section, index) => <article className="previewSection" key={index}><div className="previewLocation">{section.location}</div>{section.lines?.length ? <div className="previewRichText">{section.lines.map((line, lineIndex) => <div className="previewLine" key={lineIndex}>{line.runs.map((run, runIndex) => <span key={runIndex} style={{fontWeight:run.bold?700:undefined,fontStyle:run.italic?"italic":undefined,textDecoration:run.underline?"underline":undefined,fontSize:run.fontSize?run.fontSize+"pt":undefined,fontFamily:run.fontFamily,color:run.color}}>{run.text}</span>)}</div>)}</div> : <p>{section.text}</p>}{section.ocr_text && <div className="previewOcr"><strong>OCR text</strong><p>{section.ocr_text}</p></div>}{section.images?.map((image, imageIndex) => <img className="previewImage" key={imageIndex} src={image.data_uri} alt={image.alt} loading="lazy" />)}</article>) : <div className="empty">No extracted text is available for this document. Re-upload it to extract and index its contents.</div>}</div></section></div>}
+      {previewDocument && <div className="previewBackdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPreviewDocument(null); }}><section className="previewDialog" role="dialog" aria-modal="true" aria-label={"Preview " + previewDocument.file_name}><header className="previewHeader"><div className="previewHeading"><span className="previewKicker">DOCUMENT PREVIEW</span><h2>{previewDocument.file_name}</h2><span className="muted small">{previewDocument.collection} · {formatBytes(previewDocument.file_size_bytes)}</span></div><div className="previewHeaderActions"><button type="button" className="miniButton dangerButton" disabled={processingId === previewDocument.id} onClick={() => deleteDocument(previewDocument.id, previewDocument.file_name)}>{processingId === previewDocument.id ? "Deleting…" : "Delete document"}</button><button type="button" className="previewClose" onClick={() => setPreviewDocument(null)} aria-label="Close preview">×</button></div></header><div className="previewBody">{previewBusy ? <div className="empty">Loading document content…</div> : previewError ? <div className="notice">{previewError}</div> : previewSections.length ? previewSections.map((section, index) => <article className="previewSection" key={index}><div className="previewLocation">{section.location}</div>{section.lines?.length ? <div className="previewRichText">{section.lines.map((line, lineIndex) => <div className="previewLine" key={lineIndex}>{line.runs.map((run, runIndex) => <span key={runIndex} style={{fontWeight:run.bold?700:undefined,fontStyle:run.italic?"italic":undefined,textDecoration:run.underline?"underline":undefined,fontSize:run.fontSize?run.fontSize+"pt":undefined,fontFamily:run.fontFamily,color:run.color}}>{run.text}</span>)}</div>)}</div> : <p>{section.text}</p>}{section.ocr_text && <div className="previewOcr"><strong>OCR text</strong><p>{section.ocr_text}</p></div>}{section.images?.map((image, imageIndex) => <img className="previewImage" key={imageIndex} src={image.data_uri} alt={image.alt} loading="lazy" />)}</article>) : <div className="empty">No extracted text is available for this document. Re-upload it to extract and index its contents.</div>}</div></section></div>}
       <footer className="footer"><span>ContextForge · Original files stay on your device; indexed text is stored in D1.</span><a href="/mcp" target="_blank" rel="noreferrer">MCP endpoint ↗</a></footer>
     </main>
   );
