@@ -355,7 +355,7 @@ function createMcpServer(env:Env,writable=false) {
     catch(error) { if(error instanceof Error&&/unique constraint/i.test(error.message)) return {isError:true,content:[{type:"text",text:"A collection with this name already exists."}]}; throw error; }
     return {content:[{type:"text",text:JSON.stringify({id,name,description:description||null})}]};
   });
-  server.registerTool("upload_document",{description:"Create and index a study document from browser-extracted text and compressed image sections. Supply a SHA-256 checksum of the original file. If the checksum already exists, choose merge or replace explicitly.",inputSchema:z.object({file_name:z.string().min(1).max(180),mime_type:z.string().min(1).max(120),file_size_bytes:z.number().int().positive().max(26214400),checksum:z.string().regex(/^[a-f0-9]{64}$/i),collection:z.string().max(100).optional(),description:z.string().max(1000).optional(),sections:z.array(z.object({text:z.string().max(500000),location:z.string().max(200),page:z.number().int().optional(),slide:z.number().int().optional(),section:z.string().max(200).optional(),ocr_text:z.string().max(100000).optional(),images:z.array(z.object({data_uri:z.string().max(210000),mime_type:z.string(),alt:z.string().max(200)})).max(20).optional()})).min(1).max(5000),duplicate_strategy:z.enum(["merge","replace"]).optional()})},async(args)=>{
+  server.registerTool("upload_document",{description:"Create and index a study document from browser-extracted text and compressed image sections. Supply a SHA-256 checksum of the original file. If the checksum already exists, choose merge or replace explicitly.",inputSchema:z.object({file_name:z.string().min(1).max(180),mime_type:z.string().min(1).max(120),file_size_bytes:z.number().int().positive().max(52428800),checksum:z.string().regex(/^[a-f0-9]{64}$/i),collection:z.string().max(100).optional(),description:z.string().max(1000).optional(),sections:z.array(z.object({text:z.string().max(500000),location:z.string().max(200),page:z.number().int().optional(),slide:z.number().int().optional(),section:z.string().max(200).optional(),ocr_text:z.string().max(100000).optional(),images:z.array(z.object({data_uri:z.string().max(280000),mime_type:z.string(),alt:z.string().max(200)})).max(20).optional()})).min(1).max(5000),duplicate_strategy:z.enum(["merge","replace"]).optional()})},async(args)=>{
     const collection=(args.collection||"Unsorted").trim().slice(0,100);
     const existing=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,extracted_text FROM documents WHERE checksum=?").bind(args.checksum.toLowerCase()).first<any>();
     if(existing) {
@@ -377,7 +377,7 @@ function createMcpServer(env:Env,writable=false) {
     try { const result=await indexSections(env,id,args.sections as Section[]); return {content:[{type:"text",text:JSON.stringify({duplicate:false,...result})}]}; }
     catch(error) { await env.DB.prepare("DELETE FROM documents WHERE id=?").bind(id).run(); throw error; }
   });
-  server.registerTool("update_document",{description:"Update document metadata and optionally replace its indexed text and images.",inputSchema:z.object({document_id:z.string().uuid(),title:z.string().min(1).max(180).optional(),file_name:z.string().min(1).max(180).optional(),collection:z.string().max(100).optional(),description:z.string().max(1000).nullable().optional(),sections:z.array(z.object({text:z.string().max(500000),location:z.string().max(200),page:z.number().int().optional(),slide:z.number().int().optional(),section:z.string().max(200).optional(),ocr_text:z.string().max(100000).optional(),images:z.array(z.object({data_uri:z.string().max(210000),mime_type:z.string(),alt:z.string().max(200)})).max(20).optional()})).min(1).max(5000).optional()})},async(args)=>{
+  server.registerTool("update_document",{description:"Update document metadata and optionally replace its indexed text and images.",inputSchema:z.object({document_id:z.string().uuid(),title:z.string().min(1).max(180).optional(),file_name:z.string().min(1).max(180).optional(),collection:z.string().max(100).optional(),description:z.string().max(1000).nullable().optional(),sections:z.array(z.object({text:z.string().max(500000),location:z.string().max(200),page:z.number().int().optional(),slide:z.number().int().optional(),section:z.string().max(200).optional(),ocr_text:z.string().max(100000).optional(),images:z.array(z.object({data_uri:z.string().max(280000),mime_type:z.string(),alt:z.string().max(200)})).max(20).optional()})).min(1).max(5000).optional()})},async(args)=>{
     const row=await env.DB.prepare("SELECT id FROM documents WHERE id=?").bind(args.document_id).first();
     if(!row) return {isError:true,content:[{type:"text",text:"Document not found."}]};
     if(args.sections) await indexSections(env,args.document_id,args.sections as Section[]);
@@ -401,12 +401,12 @@ function createMcpServer(env:Env,writable=false) {
 }
 async function upload(request:Request,env:Env,requestId:string) {
   if(!await session(request,env)) return errorResponse("Your session has expired or is not valid.",401,requestId,"AUTHENTICATION_REQUIRED","Sign in again, then repeat the operation.");
-  const body=await request.json().catch(()=>null) as {file_name?:string;file_size_bytes?:number;collection?:string;checksum?:string}|null;
+  const body=await request.json().catch(()=>null) as {file_name?:string;file_size_bytes?:number;collection?:string;checksum?:string;description?:string}|null;
   if(!body||typeof body.file_name!=="string"||!body.file_name.trim()) return errorResponse("A file name is required.",400,requestId,"FILE_NAME_REQUIRED","Choose a supported file and try again.");
   const fileName=body.file_name.trim().slice(0,180);
   if(fileName.includes("/")||fileName.includes(String.fromCharCode(92))||fileName==="."||fileName==="..") return errorResponse("The supplied file name is invalid.",400,requestId,"INVALID_FILE_NAME","Rename the file without path separators and retry.");
   const fileSize=Number(body.file_size_bytes);
-  const max=(Number(env.MAX_UPLOAD_MB)||25)*1024*1024;
+  const max=(Number(env.MAX_UPLOAD_MB)||50)*1024*1024;
   if(!Number.isSafeInteger(fileSize)||fileSize<1||fileSize>max) return errorResponse("The file size is invalid or exceeds the configured upload limit.",413,requestId,"FILE_SIZE_LIMIT_EXCEEDED","Choose a file smaller than the configured maximum upload size.");
   const ext=fileName.split(".").pop()?.toLowerCase()||"";
   if(!allowed.has(ext)) return errorResponse("Unsupported file type. Use PDF, PPTX, DOCX, XLSX, XLS, CSV, TXT, Markdown, HTML, JPG, PNG, WEBP, or GIF.",415,requestId,"UNSUPPORTED_FILE_TYPE","Convert the file to one of the supported formats.");
@@ -417,7 +417,7 @@ async function upload(request:Request,env:Env,requestId:string) {
   const id=crypto.randomUUID();
   const collection=String(body.collection||"Unsorted").slice(0,100);
   await env.DB.prepare("INSERT OR IGNORE INTO collections(id,name) VALUES(?,?)").bind(crypto.randomUUID(),collection).run();
-  await env.DB.prepare("INSERT INTO documents(id,title,file_name,storage_key,mime_type,file_size_bytes,status,collection,checksum) VALUES(?,?,?,?,?,?,?,?,?)").bind(id,fileName.replace(/\.[^.]+$/,""),fileName,"local-only:"+id,mime[ext]||"application/octet-stream",fileSize,"uploaded",collection,checksum).run();
+  await env.DB.prepare("INSERT INTO documents(id,title,file_name,storage_key,mime_type,file_size_bytes,status,collection,description,checksum) VALUES(?,?,?,?,?,?,?,?,?,?)").bind(id,fileName.replace(/\.[^.]+$/,""),fileName,"local-only:"+id,mime[ext]||"application/octet-stream",fileSize,"uploaded",collection,typeof body.description==="string"?body.description.slice(0,1000):null,checksum).run();
   const document=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,created_at FROM documents WHERE id=?").bind(id).first();
   return json({document,message:"Document details saved. The original file stayed in your browser; only extracted text will be sent to ContextForge."},201);
 }
@@ -557,7 +557,7 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
   }
   const duplicateMatch=path.match(/^\/api\/documents\/([0-9a-f-]{36})\/duplicate$/i);
   if(duplicateMatch&&request.method==="POST") {
-    const body=await request.json().catch(()=>null) as {sections?:Section[];strategy?:"merge"|"replace";file_name?:string;file_size_bytes?:number;checksum?:string;collection?:string}|null;
+    const body=await request.json().catch(()=>null) as {sections?:Section[];strategy?:"merge"|"replace";file_name?:string;file_size_bytes?:number;checksum?:string;collection?:string;description?:string}|null;
     if(!body||!Array.isArray(body.sections)||!["merge","replace"].includes(body.strategy||"")) return errorResponse("Duplicate handling requires sections and a merge or replace strategy.",400,requestId,"DUPLICATE_STRATEGY_REQUIRED","Choose merge or replace and retry.");
     const existing=await env.DB.prepare("SELECT id,extracted_text FROM documents WHERE id=?").bind(duplicateMatch[1]).first<{id:string;extracted_text:string|null}>();
     if(!existing) return errorResponse("The duplicate document no longer exists.",404,requestId,"DOCUMENT_NOT_FOUND");
@@ -568,7 +568,7 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
       sections=[...previous,...body.sections.filter(section=>!seen.has(section.location+"|"+section.text))];
     }
     const result=await indexSections(env,existing.id,sections);
-    await env.DB.prepare("UPDATE documents SET file_name=COALESCE(?,file_name),title=COALESCE(?,title),file_size_bytes=COALESCE(?,file_size_bytes),checksum=COALESCE(?,checksum),collection=COALESCE(?,collection),updated_at=datetime('now') WHERE id=?").bind(body.file_name||null,body.file_name?body.file_name.replace(/\.[^.]+$/,""):null,body.file_size_bytes||null,body.checksum||null,body.collection||null,existing.id).run();
+    await env.DB.prepare("UPDATE documents SET file_name=COALESCE(?,file_name),title=COALESCE(?,title),file_size_bytes=COALESCE(?,file_size_bytes),checksum=COALESCE(?,checksum),collection=COALESCE(?,collection),description=COALESCE(?,description),updated_at=datetime('now') WHERE id=?").bind(body.file_name||null,body.file_name?body.file_name.replace(/\.[^.]+$/,""):null,body.file_size_bytes||null,body.checksum||null,body.collection||null,typeof body.description==="string"?body.description.slice(0,1000):null,existing.id).run();
     return json({...result,duplicate:true,strategy:body.strategy});
   }
   const documentContentMatch=path.match(/^\/api\/documents\/([0-9a-f-]{36})\/content$/i);
