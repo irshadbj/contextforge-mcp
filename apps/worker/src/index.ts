@@ -161,7 +161,7 @@ async function indexSections(env:Env,id:string,sections:Section[]) {
     page:Number.isInteger(s.page)?s.page:undefined,
     slide:Number.isInteger(s.slide)?s.slide:undefined,
     section:typeof s.section==="string"?s.section.slice(0,200):undefined,
-    images:Array.isArray(s.images)?s.images.slice(0,20).filter((image)=>image&&typeof image.data_uri==="string"&&/^data:image\/(jpeg|png|webp|gif);base64,/i.test(image.data_uri)&&image.data_uri.length<=210_000).map((image)=>({data_uri:image.data_uri,mime_type:"image/jpeg",alt:typeof image.alt==="string"?image.alt.slice(0,200):"Document image"})):undefined,
+    images:Array.isArray(s.images)?s.images.slice(0,20).filter((image)=>image&&typeof image.data_uri==="string"&&/^data:image\/(jpeg|png|webp|gif);base64,/i.test(image.data_uri)&&image.data_uri.length<=210_000).map((image)=>({data_uri:image.data_uri,mime_type:typeof image.mime_type==="string"&&/^image\/(jpeg|png|webp|gif)$/i.test(image.mime_type)?image.mime_type.toLowerCase():(image.data_uri.match(/^data:(image\/(?:jpeg|png|webp|gif));/i)?.[1]||"image/jpeg"),alt:typeof image.alt==="string"?image.alt.slice(0,200):"Document image"})):undefined,
     lines:Array.isArray(s.lines)?s.lines.slice(0,20000).map((line)=>({runs:Array.isArray(line.runs)?line.runs.slice(0,500).filter((run)=>run&&typeof run.text==="string").map((run)=>({text:run.text.slice(0,20000),bold:Boolean(run.bold),italic:Boolean(run.italic),underline:Boolean(run.underline),fontSize:typeof run.fontSize==="number"&&Number.isFinite(run.fontSize)?Math.min(200,Math.max(1,run.fontSize)):undefined,fontFamily:typeof run.fontFamily==="string"?run.fontFamily.slice(0,100):undefined,color:typeof run.color==="string"&&/^#[0-9a-f]{6}$/i.test(run.color)?run.color:undefined})):[]})).filter((line)=>line.runs.length):undefined
   })).filter(s=>s.text || s.ocr_text || s.images?.length);
   const total=normalized.reduce((n,s)=>n+s.text.length+(s.ocr_text?.length||0),0);
@@ -278,9 +278,9 @@ function imageContentBlocks(sections:Section[],includeImages:boolean,imageLimit:
   const blocks:Array<{type:"image";data:string;mimeType:string}>=[];
   for(const section of sections) for(const image of section.images||[]) {
     if(blocks.length>=imageLimit) return blocks;
-    const match=image.data_uri.match(/^data:(image\\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=\\s]+)$/i);
+    const match=image.data_uri.match(/^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i);
     if(!match) continue;
-    blocks.push({type:"image",data:match[2].replace(/\\s/g,""),mimeType:match[1].toLowerCase()});
+    blocks.push({type:"image",data:match[2].replace(/\s/g,""),mimeType:match[1].toLowerCase()});
   }
   return blocks;
 }
@@ -342,9 +342,9 @@ function createMcpServer(env:Env,writable=false) {
     const docs=await env.DB.prepare("SELECT id,collection,active_job_id,extracted_text FROM documents").all<{id:string;collection:string;active_job_id:string|null;extracted_text:string|null}>();
     const summaries=(rows.results||[]).map(collection=>{
       const members=(docs.results||[]).filter(doc=>doc.collection===collection.name);
-      let totalImages=0,ocrDocuments=0,documentsWithImages=0;
-      for(const doc of members){const sections=parseSections(doc.extracted_text);const count=sections.reduce((n,s)=>n+(s.images?.length||0),0);totalImages+=count;if(count)documentsWithImages++;if(sections.some(s=>Boolean(s.ocr_text?.trim())))ocrDocuments++;}
-      return {...collection,document_count:members.length,total_images:totalImages,documents_with_images:documentsWithImages,documents_with_ocr:ocrDocuments};
+      let totalImages=0,ocrDocuments=0,documentsWithImages=0,totalPassages=0;
+      for(const doc of members){const sections=parseSections(doc.extracted_text);const count=sections.reduce((n,s)=>n+(s.images?.length||0),0);totalImages+=count;if(count)documentsWithImages++;if(sections.some(s=>Boolean(s.ocr_text?.trim())))ocrDocuments++;if(doc.active_job_id){const p=await env.DB.prepare("SELECT COUNT(*) AS count FROM knowledge_chunks WHERE document_id=? AND job_id=?").bind(doc.id,doc.active_job_id).first<{count:number}>();totalPassages+=p?.count||0;}}
+      return {...collection,document_count:members.length,total_text_passages:totalPassages,total_images:totalImages,documents_with_images:documentsWithImages,documents_with_ocr:ocrDocuments};
     });
     return {content:[{type:"text",text:JSON.stringify(summaries,null,2)}]};
   });
