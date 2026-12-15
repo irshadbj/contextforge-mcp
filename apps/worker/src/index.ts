@@ -340,12 +340,12 @@ function createMcpServer(env:Env,writable=false) {
   server.registerTool("list_collections",{description:"List collections with document counts, searchable passage counts and embedded-image/OCR statistics.",inputSchema:z.object({})},async()=>{
     const rows=await env.DB.prepare("SELECT id,name,description,created_at FROM collections ORDER BY name").all<Record<string,unknown>>();
     const docs=await env.DB.prepare("SELECT id,collection,active_job_id,extracted_text FROM documents").all<{id:string;collection:string;active_job_id:string|null;extracted_text:string|null}>();
-    const summaries=(rows.results||[]).map(collection=>{
+    const summaries=await Promise.all((rows.results||[]).map(async collection=>{
       const members=(docs.results||[]).filter(doc=>doc.collection===collection.name);
       let totalImages=0,ocrDocuments=0,documentsWithImages=0,totalPassages=0;
       for(const doc of members){const sections=parseSections(doc.extracted_text);const count=sections.reduce((n,s)=>n+(s.images?.length||0),0);totalImages+=count;if(count)documentsWithImages++;if(sections.some(s=>Boolean(s.ocr_text?.trim())))ocrDocuments++;if(doc.active_job_id){const p=await env.DB.prepare("SELECT COUNT(*) AS count FROM knowledge_chunks WHERE document_id=? AND job_id=?").bind(doc.id,doc.active_job_id).first<{count:number}>();totalPassages+=p?.count||0;}}
       return {...collection,document_count:members.length,total_text_passages:totalPassages,total_images:totalImages,documents_with_images:documentsWithImages,documents_with_ocr:ocrDocuments};
-    });
+    }));
     return {content:[{type:"text",text:JSON.stringify(summaries,null,2)}]};
   });
   if(writable) {
