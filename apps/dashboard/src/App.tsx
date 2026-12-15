@@ -4,6 +4,7 @@ import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import pdfWorker from "pdfjs-dist/legacy/build/pdf.worker.mjs?url";
 import JSZip from "jszip";
 import * as XLSX from "xlsx";
+import { createWorker } from "tesseract.js";
 import GoogleDrivePanel from "./GoogleDrivePanel";
 import PresentationLibrary from "./PresentationLibrary";
 
@@ -12,7 +13,7 @@ import PresentationLibrary from "./PresentationLibrary";
 type ImageAsset = { data_uri: string; mime_type: string; alt: string };
 type RichRun = { text: string; bold?: boolean; italic?: boolean; underline?: boolean; fontSize?: number; fontFamily?: string; color?: string };
 type RichLine = { runs: RichRun[] };
-type Section = { text: string; location: string; page?: number; slide?: number; section?: string; images?: ImageAsset[]; lines?: RichLine[] };
+type Section = { text: string; ocr_text?: string; location: string; page?: number; slide?: number; section?: string; images?: ImageAsset[]; lines?: RichLine[] };
 type CollectionRow = { id: string; name: string; description?: string | null; created_at?: string };
 type DocumentRow = {
   id: string; title: string; file_name: string; file_size_bytes: number; passage_count?: number;
@@ -248,6 +249,37 @@ async function extractSections(file: File): Promise<Section[]> {
   }
   throw new Error("This file type is not supported for browser-based extraction.");
 }
+type OcrResult = { processed:number; failed:number; skipped:number; characters:number };
+async function extractOcrText(sections:Section[]):Promise<OcrResult> {
+  const candidates=sections.flatMap((section,sectionIndex)=>(section.images||[]).map((image,imageIndex)=>({sectionIndex,imageIndex,image})));
+  const result:OcrResult={processed:0,failed:0,skipped:0,characters:0};
+  if(!candidates.length) return result;
+  const maxImages=40;
+  result.skipped=Math.max(0,candidates.length-maxImages);
+  let worker:Awaited<ReturnType<typeof createWorker>>|null=null;
+  try {
+    worker=await createWorker("eng");
+    for(const candidate of candidates.slice(0,maxImages)) {
+      try {
+        const recognized=await worker.recognize(candidate.image.data_uri);
+        const text=clean(recognized.data.text||"");
+        result.processed++;
+        if(text.length>2) {
+          const section=sections[candidate.sectionIndex];
+          const label=candidate.image.alt||("Image "+(candidate.imageIndex+1));
+          section.ocr_text=[section.ocr_text, "["+label+"]\n"+text].filter(Boolean).join("\n\n").slice(0,100000);
+          result.characters+=text.length;
+        }
+      } catch { result.failed++; }
+    }
+  } catch {
+    result.failed+=Math.min(candidates.length,maxImages);
+    result.skipped+=Math.max(0,candidates.length-maxImages);
+  } finally {
+    if(worker) await worker.terminate().catch(()=>undefined);
+  }
+  return result;
+}
 export default function Home() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
   const [activeView, setActiveView] = useState<"library" | "presentations">("library");
@@ -307,10 +339,13 @@ export default function Home() {
     try {
       setMessage("Extracting " + file.name + " (" + formatBytes(file.size) + ") locally in your browser…");
       const sections = await extractSections(file);
+      setMessage("Extracted document content. Running local OCR on embedded images in " + file.name + "…");
+      const ocrResult = await extractOcrText(sections);
       const total = sections.reduce((sum, section) => sum + section.text.length, 0);
       const imageBytes = sections.reduce((sum, section) => sum + (section.images || []).reduce((n, image) => n + image.data_uri.length, 0), 0);
       const skippedImageCount = sections.reduce((sum, section) => sum + Number(section.text.match(/Note: (\d+) embedded image\(s\) were skipped/)?.[1] || 0), 0);
       const imageWarning = skippedImageCount ? " " + skippedImageCount + " embedded image(s) skipped (unsupported browser format)." : "";
+      const ocrWarning = ocrResult.failed || ocrResult.skipped ? " OCR: " + ocrResult.processed + " image(s) processed, " + ocrResult.failed + " failed, " + ocrResult.skipped + " skipped." : (ocrResult.processed ? " OCR: " + ocrResult.processed + " image(s) processed." : "");
       if (!sections.length || total > 500_000) throw new Error("No usable content was found, or extracted text exceeds the 500,000-character indexing limit.");
       if (imageBytes > 1_700_000) throw new Error("Embedded images exceed the 1.7 MB per-document storage budget after compression. Split the source document or remove a few images.");
       stage = "Saving document details to D1";
@@ -337,7 +372,7 @@ export default function Home() {
         passageCount = result.chunks || 0;
         if (driveFileId) await readJson(await fetch("/api/drive/attach",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({drive_file_id:driveFileId,document_id:duplicate.id})}));
         await Promise.all([loadDocuments(), loadCollections()]);
-        return (strategy === "merge" ? "Merged " : "Replaced ") + file.name + " (" + formatBytes(file.size) + " · " + passageCount + " searchable passages)." + imageWarning;
+        return (strategy === "merge" ? "Merged " : "Replaced ") + file.name + " (" + formatBytes(file.size) + " · " + passageCount + " searchable passages)." + imageWarning + ocrWarning;
       } else {
         const data = await readJson<{ document: { id: string } }>(response);
         stage = "Indexing extracted text in D1";
@@ -350,7 +385,7 @@ export default function Home() {
         passageCount = result.chunks || 0;
         if (driveFileId) await readJson(await fetch("/api/drive/attach",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({drive_file_id:driveFileId,document_id:data.document.id})}));
         await Promise.all([loadDocuments(), loadCollections()]);
-        return "Indexed " + file.name + " (" + formatBytes(file.size) + " · " + passageCount + " searchable passages)." + imageWarning;
+        return "Indexed " + file.name + " (" + formatBytes(file.size) + " · " + passageCount + " searchable passages)." + imageWarning + ocrWarning;
       }
     } catch (error) {
       await loadDocuments().catch(() => undefined);
