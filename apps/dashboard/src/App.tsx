@@ -548,7 +548,7 @@ export default function Home() {
           <select aria-label="Collection" value={collection} onChange={(event) => setCollection(event.target.value)}>{collections.map((item) => <option key={item.id} value={item.name}>{item.name}</option>)}</select>
           <button disabled={busy || !files.length || !collections.length}>{busy ? "Processing…" : "Extract and index " + (files.length ? files.length + " file(s)" : "")}</button>
         </form>
-        <p className="small muted">Maximum local file size: 25 MB; extracted text limit: 500,000 characters. The original file never leaves your device. Only extracted text, compressed page/slide images and document details are sent to the server. Extraction runs in your browser; scanned PDFs require OCR and are not indexed by this version.</p>
+        <p className="small muted">Maximum local file size: 25 MB; extracted text and OCR limit: 500,000 characters. The original file never leaves your device. Extracted text, OCR text and compressed page/slide images are processed in your browser; only these extracted sections and document details are sent to the server. English OCR runs locally for up to 40 images per file and requires network access to download the OCR engine and language data.</p>
       </section>
       {message && <section className="notice" aria-live="polite"><strong>Upload &amp; indexing status</strong><p>{message}</p></section>}
       <section className="librarySection">
@@ -564,7 +564,7 @@ export default function Home() {
           <button disabled={busy || !newCollection.trim()}>{busy ? "Creating…" : "Create"}</button>
           <button type="button" className="secondary" onClick={() => { setShowCreateCollection(false); setNewCollection(""); }}>Cancel</button>
         </form>}
-        {diagnostics && <section className={"diagnostics " + (diagnostics.status === "ok" ? "healthy" : "degraded")} aria-live="polite"><strong>System diagnostics: {diagnostics.status || "error"}</strong><p>{diagnostics.action || "Diagnostic check completed."}</p>{diagnostics.missing_tables?.length > 0 && <p>Missing tables: {diagnostics.missing_tables.join(", ")}</p>}{diagnostics.present_tables && <p>Detected tables: {diagnostics.present_tables.join(", ")}</p>}{diagnostics.request_id && <p>Request ID: {diagnostics.request_id}</p>}</section>}
+        {diagnostics && <section className={"diagnostics " + (diagnostics.status === "ok" ? "healthy" : "degraded")} aria-live="polite"><strong>System diagnostics: {diagnostics.status || "error"}</strong><p>{diagnostics.action || "Diagnostic check completed."}</p>{diagnostics.missing_tables?.length > 0 && <p>Missing tables: {diagnostics.missing_tables.join(", ")}</p>}{diagnostics.present_tables && <p>Detected tables: {diagnostics.present_tables.join(", ")}</p>}{diagnostics.content_inventory && <p>Content inventory: {diagnostics.content_inventory.documents} documents · {diagnostics.content_inventory.total_sections} sections · {diagnostics.content_inventory.searchable_passages} searchable passages · {diagnostics.content_inventory.total_images} images · {diagnostics.content_inventory.image_only_sections} image-only sections · {diagnostics.content_inventory.ocr_sections} OCR sections.</p>}{diagnostics.request_id && <p>Request ID: {diagnostics.request_id}</p>}</section>}
         <input className="searchInput" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter by title, collection or status…" />
         <div className="collectionGroups">
           {collections.map((item) => {
