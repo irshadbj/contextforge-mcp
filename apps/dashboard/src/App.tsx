@@ -16,7 +16,7 @@ type RichLine = { runs: RichRun[] };
 type Section = { text: string; ocr_text?: string; location: string; page?: number; slide?: number; section?: string; images?: ImageAsset[]; lines?: RichLine[] };
 type CollectionRow = { id: string; name: string; description?: string | null; created_at?: string };
 type DocumentRow = {
-  id: string; title: string; file_name: string; file_size_bytes: number; passage_count?: number;
+  id: string; title: string; file_name: string; file_size_bytes: number; passage_count?: number; description?: string | null;
   status: "uploaded" | "queued" | "processing" | "indexed" | "failed";
   collection: string; error_message?: string | null; created_at: string;
 };
@@ -203,7 +203,7 @@ async function extractSections(file: File, options: { skipBackgroundImages: bool
         if (images.length >= 20) break;
       }
       const imageNote = skippedImages
-        ? "\nNote: " + skippedImages + " embedded image(s) were skipped because this browser cannot decode their format."
+        ? "\nNote: " + skippedImages + " embedded image(s) were filtered or skipped (slide backgrounds, duplicates, tiny images, or unsupported formats)."
         : "";
       if (text || images.length || skippedImages) sections.push({
         text: (text || (images.length ? "Slide contains embedded images; OCR is not available." : "Slide contains images that this browser cannot decode; OCR is not available.")) + imageNote,
@@ -228,7 +228,7 @@ async function extractSections(file: File, options: { skipBackgroundImages: bool
       if (images.length >= 20) break;
     }
     const imageNote = skippedImages
-      ? "\\nNote: " + skippedImages + " embedded image(s) were skipped because this browser cannot decode their format."
+      ? "\\nNote: " + skippedImages + " embedded image(s) were filtered or skipped (duplicates, tiny images, or unsupported formats)."
       : "";
     return text || images.length || skippedImages ? [{
       text: (text || (images.length ? "Document contains embedded images; OCR is not available." : "Document contains images that this browser cannot decode; OCR is not available.")) + imageNote,
@@ -387,6 +387,10 @@ export default function Home() {
         const result = await readJson<{ chunks?: number }>(merged);
         logUpload("Saved duplicate strategy " + strategy + " for " + file.name + ".");
         passageCount = result.chunks || 0;
+        if (passageCount === 0) {
+          const report = description + " No searchable text passages were generated; inspect the image inventory and OCR results. The document may still contain retrievable visual content.";
+          await fetch("/api/documents/" + encodeURIComponent(duplicate.id), { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ description: report.slice(0, 1000) }) });
+        }
         if (driveFileId) await readJson(await fetch("/api/drive/attach",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({drive_file_id:driveFileId,document_id:duplicate.id})}));
         await Promise.all([loadDocuments(), loadCollections()]);
         return (strategy === "merge" ? "Merged " : "Replaced ") + file.name + " (" + formatBytes(file.size) + " · " + passageCount + " searchable passages)." + imageWarning + ocrWarning;
@@ -401,6 +405,10 @@ export default function Home() {
         const result = await readJson<{ chunks?: number }>(indexed);
         logUpload("Indexing completed for " + file.name + ": " + (result.chunks || 0) + " searchable passages.");
         passageCount = result.chunks || 0;
+        if (passageCount === 0) {
+          const report = description + " No searchable text passages were generated; inspect the image inventory and OCR results. The document may still contain retrievable visual content.";
+          await fetch("/api/documents/" + encodeURIComponent(data.document.id), { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ description: report.slice(0, 1000) }) });
+        }
         if (driveFileId) await readJson(await fetch("/api/drive/attach",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({drive_file_id:driveFileId,document_id:data.document.id})}));
         await Promise.all([loadDocuments(), loadCollections()]);
         return "Indexed " + file.name + " (" + formatBytes(file.size) + " · " + passageCount + " searchable passages)." + imageWarning + ocrWarning;
@@ -599,7 +607,7 @@ export default function Home() {
               <div className="documentList">{items.map((doc) => (
                 <article className="documentRow" key={doc.id}>
                   <div className="fileIcon">▤</div>
-                  <div className="documentInfo"><button type="button" className="fileNameButton" onClick={() => openDocument(doc)}>{doc.file_name}</button><span className="muted small">{formatBytes(doc.file_size_bytes) + (doc.passage_count != null ? " · " + doc.passage_count + " searchable passages" : "")}</span>{doc.error_message && <span className="errorText">{doc.error_message}</span>}</div>
+                  <div className="documentInfo"><button type="button" className="fileNameButton" onClick={() => openDocument(doc)}>{doc.file_name}</button><span className="muted small">{formatBytes(doc.file_size_bytes) + (doc.passage_count != null ? " · " + doc.passage_count + " searchable passages" : "")}</span>{doc.description && <span className="small muted">{doc.description}</span>}{doc.error_message && <span className="errorText">{doc.error_message}</span>}</div>
                   <div className="documentActions">{doc.status !== "indexed" && doc.status !== "processing" && <button className="miniButton" disabled={processingId === doc.id || busy} onClick={() => processDocument(doc.id)}>{processingId === doc.id ? "Indexing…" : "Index now"}</button>}<span className={"status " + doc.status}>{doc.status}</span><button type="button" className="miniButton dangerButton" disabled={processingId === doc.id} onClick={() => deleteDocument(doc.id, doc.file_name)}>{processingId === doc.id ? "Deleting…" : "Delete"}</button></div>
                 </article>
               ))}</div>
