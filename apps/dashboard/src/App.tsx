@@ -88,7 +88,8 @@ async function compressImage(blob: Blob, alt: string): Promise<ImageAsset | null
   for (let attempt = 0; attempt < 10; attempt++) {
     canvas.width = Math.max(1, Math.round(bitmap.width * scale));
     canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
     context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     compressed = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", Math.max(0.28, 0.84 - attempt * 0.055)));
     if (compressed && compressed.size <= 190 * 1024) break;
@@ -220,10 +221,11 @@ async function extractSections(file: File, options: { skipBackgroundImages: bool
     const text = clean(lines.map((line) => line.runs.map((run) => run.text).join("")).join("\n"));
     const mediaFiles = Object.keys(zip.files).filter((name) => /^word\/media\//i.test(name) && !zip.files[name].dir);
     const images: ImageAsset[] = [];
+    const seenImageData = new Set<string>();
     let skippedImages = 0;
     for (const mediaPath of mediaFiles) {
       const image = await compressImage(await zip.files[mediaPath].async("blob"), "Document image: " + mediaPath.split("/").pop());
-      if (image) images.push(image);
+      if (image && !seenImageData.has(image.data_uri)) { images.push(image); seenImageData.add(image.data_uri); }
       else skippedImages++;
       if (images.length >= 20) break;
     }
