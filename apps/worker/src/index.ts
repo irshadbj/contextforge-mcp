@@ -437,7 +437,23 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
     const rows=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','view') ORDER BY name").all<{name:string}>();
     const present=(rows.results||[]).map(row=>row.name);
     const missing=required.filter(name=>!present.includes(name));
-    return json({status:missing.length?"degraded":"ok",service:"ContextForge MCP",database_binding:"DB",database_accessible:true,required_tables:required,present_tables:present,missing_tables:missing,migration_file:"apps/worker/migrations/0005_presentations.sql",action:missing.length?"Apply pending D1 migrations to the database bound as DB.":"No missing required tables detected.",request_id:requestId},missing.length?503:200);
+    const inventoryRows=await env.DB.prepare("SELECT id,active_job_id,extracted_text FROM documents").all<{id:string;active_job_id:string|null;extracted_text:string|null}>();
+    let totalSections=0,totalImages=0,textSections=0,imageOnlySections=0,ocrSections=0,documentsWithImages=0,documentsWithOcr=0,skippedImageNotes=0;
+    for(const doc of inventoryRows.results||[]) {
+      const sections=parseSections(doc.extracted_text);
+      const imageCount=sections.reduce((n,section)=>n+(section.images?.length||0),0);
+      totalSections+=sections.length;totalImages+=imageCount;
+      if(imageCount)documentsWithImages++;
+      if(sections.some(section=>Boolean(section.ocr_text?.trim())))documentsWithOcr++;
+      for(const section of sections) {
+        if(section.text?.trim()||section.ocr_text?.trim())textSections++;
+        else if(section.images?.length)imageOnlySections++;
+        if(section.ocr_text?.trim())ocrSections++;
+        skippedImageNotes+=Number(section.text?.match(/Note: (\\d+) embedded image\\(s\\) were skipped/)?.[1]||0);
+      }
+    }
+    const passageCount=await env.DB.prepare("SELECT COUNT(*) AS count FROM knowledge_chunks c JOIN documents d ON d.id=c.document_id AND d.active_job_id=c.job_id").first<{count:number}>();
+    return json({status:missing.length?"degraded":"ok",service:"ContextForge MCP",database_binding:"DB",database_accessible:true,required_tables:required,present_tables:present,missing_tables:missing,content_inventory:{documents:(inventoryRows.results||[]).length,total_sections:totalSections,text_sections:textSections,image_only_sections:imageOnlySections,total_images:totalImages,documents_with_images:documentsWithImages,ocr_sections:ocrSections,documents_with_ocr:documentsWithOcr,searchable_passages:passageCount?.count||0,skipped_image_notes:skippedImageNotes},migration_file:"apps/worker/migrations/0005_presentations.sql",action:missing.length?"Apply pending D1 migrations to the database bound as DB.":"No missing required tables detected.",request_id:requestId},missing.length?503:200);
   }
   if(path==="/api/presentations"&&request.method==="POST") {
     const body=await request.json().catch(()=>null) as {title?:string;description?:string;presentation_type?:string;source_document_ids?:string[];design?:Record<string,unknown>;slides?:Array<{slide_id?:string;title?:string;layout?:string;content?:Record<string,unknown>;speaker_notes?:string;citations?:Record<string,unknown>[]}>}|null;
