@@ -52,4 +52,4 @@ Tesseract.js obtains its WASM core and English trained-data assets at runtime fr
 - Image manifests do not include data URIs, avoiding unnecessary token and response-size overhead.
 - Image delivery is bounded to at most eight images per MCP response.
 - Documents remain in D1; this feature does not add R2, Vectorize, or another storage service.
-- Old documents are not automatically re-extracted. Existing stored images become available through MCP immediately after deployment; OCR text is populated when a document is re-uploaded or reprocessed through a dashboard build that runs OCR.
+- Old documents are not automatically re-extracted. Existing stored images become available through MCP immediately after deployment. Existing documents acquire OCR text only when their original files are re-uploaded and processed by the dashboard OCR pipeline; the Worker cannot OCR old stored images by itself.
