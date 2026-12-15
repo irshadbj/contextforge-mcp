@@ -21,7 +21,7 @@ interface Env {
 type ImageAsset = { data_uri: string; mime_type: string; alt: string };
 type RichRun = { text: string; bold?: boolean; italic?: boolean; underline?: boolean; fontSize?: number; fontFamily?: string; color?: string };
 type RichLine = { runs: RichRun[] };
-type Section = { text: string; location: string; page?: number; slide?: number; section?: string; images?: ImageAsset[]; lines?: RichLine[] };
+type Section = { text: string; ocr_text?: string; location: string; page?: number; slide?: number; section?: string; images?: ImageAsset[]; lines?: RichLine[] };
 type DuplicateStrategy = "merge" | "replace";
 type Chunk = { id: string; document_id: string; job_id: string; chunk_index: number; content: string; location_label: string; page_number: number | null; slide_number: number | null; section_title: string | null; citation: string };
 const allowed = new Set(["pdf","pptx","docx","txt","md","html","htm","csv","xls","xlsx","jpg","jpeg","png","webp","gif"]);
@@ -120,7 +120,7 @@ async function validFile(file:File, ext:string) {
 function makeChunks(sections:Section[],docId:string,job:string,title:string):Chunk[] {
   const out:Chunk[]=[];
   for(const section of sections) {
-    const text=clean(section.text);
+    const text=clean([section.text,section.ocr_text?"[OCR text]\n"+section.ocr_text:""].filter(Boolean).join("\n\n"));
     let start=0;
     while(start<text.length) {
       let end=Math.min(start+1400,text.length);
@@ -156,14 +156,15 @@ async function indexSections(env:Env,id:string,sections:Section[]) {
   if(!Array.isArray(sections)||sections.length<1||sections.length>5000) throw new Error("No valid extracted sections were supplied.");
   const normalized=sections.map((s)=>({
     text:typeof s.text==="string"?clean(s.text):"",
+    ocr_text:typeof s.ocr_text==="string"?clean(s.ocr_text).slice(0,100000):undefined,
     location:typeof s.location==="string"?s.location.slice(0,200):"Document",
     page:Number.isInteger(s.page)?s.page:undefined,
     slide:Number.isInteger(s.slide)?s.slide:undefined,
     section:typeof s.section==="string"?s.section.slice(0,200):undefined,
     images:Array.isArray(s.images)?s.images.slice(0,20).filter((image)=>image&&typeof image.data_uri==="string"&&/^data:image\/(jpeg|png|webp|gif);base64,/i.test(image.data_uri)&&image.data_uri.length<=210_000).map((image)=>({data_uri:image.data_uri,mime_type:"image/jpeg",alt:typeof image.alt==="string"?image.alt.slice(0,200):"Document image"})):undefined,
     lines:Array.isArray(s.lines)?s.lines.slice(0,20000).map((line)=>({runs:Array.isArray(line.runs)?line.runs.slice(0,500).filter((run)=>run&&typeof run.text==="string").map((run)=>({text:run.text.slice(0,20000),bold:Boolean(run.bold),italic:Boolean(run.italic),underline:Boolean(run.underline),fontSize:typeof run.fontSize==="number"&&Number.isFinite(run.fontSize)?Math.min(200,Math.max(1,run.fontSize)):undefined,fontFamily:typeof run.fontFamily==="string"?run.fontFamily.slice(0,100):undefined,color:typeof run.color==="string"&&/^#[0-9a-f]{6}$/i.test(run.color)?run.color:undefined})):[]})).filter((line)=>line.runs.length):undefined
-  })).filter(s=>s.text || s.images?.length);
-  const total=normalized.reduce((n,s)=>n+s.text.length,0);
+  })).filter(s=>s.text || s.ocr_text || s.images?.length);
+  const total=normalized.reduce((n,s)=>n+s.text.length+(s.ocr_text?.length||0),0);
   const imageBytes=normalized.reduce((n,s)=>n+(s.images||[]).reduce((m,image)=>m+image.data_uri.length,0),0);
   if(!normalized.length||total>500_000) throw new Error("Extracted text is empty or exceeds the 500,000-character indexing limit.");
   if(imageBytes>1_700_000) throw new Error("Embedded images exceed the 1.7 MB per-document D1 storage budget.");
@@ -248,26 +249,104 @@ async function deleteCollection(env:Env,id:string) {
   await env.DB.prepare("DELETE FROM collections WHERE id=?").bind(id).run();
   return {deleted:true,collection_id:id,name:row.name,documents_moved_to_unsorted:moved.meta.changes||0};
 }
+type StoredDocument = { id:string; title:string; file_name:string; mime_type:string; file_size_bytes:number; status:string; collection:string; description?:string|null; checksum?:string|null; error_message?:string|null; created_at:string; active_job_id?:string|null; extracted_text?:string|null };
+function parseSections(value:unknown):Section[] {
+  if(typeof value!=="string"||!value) return [];
+  try { const parsed=JSON.parse(value); return Array.isArray(parsed)?parsed as Section[]:[]; } catch { return []; }
+}
+async function readDocument(env:Env,id:string) {
+  const row=await env.DB.prepare("SELECT id,title,file_name,mime_type,file_size_bytes,status,collection,description,checksum,error_message,created_at,active_job_id,extracted_text FROM documents WHERE id=?").bind(id).first<StoredDocument>();
+  if(!row) return null;
+  const sections=parseSections(row.extracted_text);
+  const passages=await env.DB.prepare("SELECT COUNT(*) AS count FROM knowledge_chunks WHERE document_id=? AND job_id=?").bind(id,row.active_job_id||"").first<{count:number}>();
+  const imageCount=sections.reduce((n,s)=>n+(Array.isArray(s.images)?s.images.length:0),0);
+  const ocrSections=sections.filter(s=>Boolean(s.ocr_text?.trim())).length;
+  const slides=sections.filter(s=>Number.isInteger(s.slide)).length;
+  const pages=sections.filter(s=>Number.isInteger(s.page)).length;
+  const textSections=sections.filter(s=>Boolean(s.text?.trim()||s.ocr_text?.trim())).length;
+  const imageOnlySections=sections.filter(s=>!s.text?.trim()&&!s.ocr_text?.trim()&&Boolean(s.images?.length)).length;
+  const manifest=sections.map((s,index)=>({
+    section_index:index,location:s.location||"Document",page:s.page??null,slide:s.slide??null,section:s.section??null,
+    text_available:Boolean(s.text?.trim()),ocr_available:Boolean(s.ocr_text?.trim()),
+    text_preview:(s.text||s.ocr_text||"").slice(0,360),
+    images:(s.images||[]).map((image,imageIndex)=>({image_index:imageIndex,mime_type:image.mime_type||"image/jpeg",alt:image.alt||null,available:Boolean(image.data_uri),data_uri_characters:image.data_uri?.length||0,estimated_bytes:image.data_uri?Math.floor(image.data_uri.length*0.75):0}))
+  }));
+  return {row,sections,content_summary:{total_sections:sections.length,total_slides:slides,total_pages:pages,text_sections:textSections,image_only_sections:imageOnlySections,total_text_passages:passages?.count||0,total_images:imageCount,documents_with_images:imageCount>0,ocr_sections:ocrSections,ocr_available:ocrSections>0},manifest};
+}
+function imageContentBlocks(sections:Section[],includeImages:boolean,imageLimit:number) {
+  if(!includeImages) return [] as Array<{type:"image";data:string;mimeType:string}>;
+  const blocks:Array<{type:"image";data:string;mimeType:string}>=[];
+  for(const section of sections) for(const image of section.images||[]) {
+    if(blocks.length>=imageLimit) return blocks;
+    const match=image.data_uri.match(/^data:(image\\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=\\s]+)$/i);
+    if(!match) continue;
+    blocks.push({type:"image",data:match[2].replace(/\\s/g,""),mimeType:match[1].toLowerCase()});
+  }
+  return blocks;
+}
+function imageLimitSchema() { return z.number().int().min(0).max(8).optional(); }
 function createMcpServer(env:Env,writable=false) {
   const server = new McpServer({name:env.APP_NAME||"ContextForge MCP",version:"1.0.0"});
   registerPresentationTools(server,env,writable);
-  server.registerTool("search_knowledge",{description:"Search study materials using D1 full-text keyword search. Returns relevant passages with document and page/slide citations.",inputSchema:z.object({query:z.string().min(2),limit:z.number().int().positive().optional()})},async({query,limit})=>({content:[{type:"text",text:JSON.stringify({query,search_type:"full_text_keyword",results:await search(env,query,limit)},null,2)}]}));
-  server.registerTool("list_knowledge_documents",{description:"List uploaded study documents and indexing status.",inputSchema:z.object({collection:z.string().optional(),limit:z.number().int().positive().optional()})},async({collection,limit})=>{
-    const sql="SELECT id,title,file_name,mime_type,file_size_bytes,status,collection,checksum,created_at,error_message FROM documents "+(collection?"WHERE collection=? ":"")+"ORDER BY created_at DESC"+(limit?" LIMIT ?":"");
-    const stmt=collection?(limit?env.DB.prepare(sql).bind(collection,limit):env.DB.prepare(sql).bind(collection)):(limit?env.DB.prepare(sql).bind(limit):env.DB.prepare(sql));
-    const rows=await stmt.all(); return {content:[{type:"text",text:JSON.stringify(rows.results||[],null,2)}]};
+  server.registerTool("list_knowledge_documents",{description:"List study documents with metadata, searchable passage counts, slide/page inventory and embedded-image metadata. Image payloads are not included in listings.",inputSchema:z.object({collection:z.string().optional(),limit:z.number().int().positive().max(100).optional()})},async({collection,limit})=>{
+    const sql="SELECT id,title,file_name,mime_type,file_size_bytes,status,collection,checksum,created_at,error_message,active_job_id,extracted_text FROM documents "+(collection?"WHERE collection=? ":"")+"ORDER BY created_at DESC LIMIT ?";
+    const stmt=collection?env.DB.prepare(sql).bind(collection,Math.min(100,limit||50)):env.DB.prepare(sql).bind(Math.min(100,limit||50));
+    const rows=await stmt.all<StoredDocument>();
+    const documents=[];
+    for(const row of rows.results||[]) {
+      const sections=parseSections(row.extracted_text);
+      const passage=await env.DB.prepare("SELECT COUNT(*) AS count FROM knowledge_chunks WHERE document_id=? AND job_id=?").bind(row.id,row.active_job_id||"").first<{count:number}>();
+      documents.push({id:row.id,title:row.title,file_name:row.file_name,mime_type:row.mime_type,file_size_bytes:row.file_size_bytes,status:row.status,collection:row.collection,checksum:row.checksum,created_at:row.created_at,error_message:row.error_message,content_summary:{total_sections:sections.length,total_slides:sections.filter(s=>Number.isInteger(s.slide)).length,total_pages:sections.filter(s=>Number.isInteger(s.page)).length,text_sections:sections.filter(s=>Boolean(s.text?.trim()||s.ocr_text?.trim())).length,image_only_sections:sections.filter(s=>!s.text?.trim()&&!s.ocr_text?.trim()&&Boolean(s.images?.length)).length,total_text_passages:passage?.count||0,total_images:sections.reduce((n,s)=>n+(s.images?.length||0),0),ocr_sections:sections.filter(s=>Boolean(s.ocr_text?.trim())).length},image_manifest:sections.map((s,index)=>({section_index:index,location:s.location,slide:s.slide??null,page:s.page??null,images:(s.images||[]).map((im,i)=>({image_index:i,mime_type:im.mime_type||"image/jpeg",alt:im.alt||null,available:Boolean(im.data_uri)}))}))});
+    }
+    return {content:[{type:"text",text:JSON.stringify({count:documents.length,documents},null,2)}]};
   });
-  server.registerTool("get_document",{description:"Get metadata and indexing status for one study document.",inputSchema:z.object({document_id:z.string().uuid()})},async({document_id})=>{
-    const row=await env.DB.prepare("SELECT id,title,file_name,mime_type,file_size_bytes,status,collection,description,checksum,error_message,created_at FROM documents WHERE id=?").bind(document_id).first();
-    return {content:[{type:"text",text:JSON.stringify(row||{},null,2)}]};
+  server.registerTool("get_document",{description:"Get document metadata and a complete slide/page content manifest. Optionally return full section text and native MCP image blocks using bounded pagination.",inputSchema:z.object({document_id:z.string().uuid(),include_content:z.boolean().optional(),include_images:z.boolean().optional(),start_section:z.number().int().min(0).optional(),limit:z.number().int().positive().max(30).optional(),image_limit:imageLimitSchema()})},async(args)=>{
+    const data=await readDocument(env,args.document_id);
+    if(!data) return {content:[{type:"text",text:JSON.stringify({error:"Document not found",document_id:args.document_id})}],isError:true};
+    const start=args.start_section||0,limit=Math.min(30,args.limit||30),selected=data.sections.slice(start,start+limit);
+    const payload={...data.row,extracted_text:undefined,content_summary:data.content_summary,sections:data.manifest.slice(start,start+limit).map((item,index)=>({...item,...(args.include_content?{text:selected[index].text||"",ocr_text:selected[index].ocr_text||""}:{})})),pagination:{start_section:start,returned_sections:selected.length,total_sections:data.sections.length,has_more:start+selected.length<data.sections.length},image_payloads_included:Boolean(args.include_images)};
+    const blocks=imageContentBlocks(selected,args.include_images??false,args.image_limit??4);
+    return {content:[{type:"text",text:JSON.stringify(payload,null,2)},...blocks]};
   });
-  server.registerTool("get_study_context",{description:"Retrieve source-grounded study passages with page/slide locations using full-text keyword search.",inputSchema:z.object({topic:z.string().min(2),limit:z.number().int().positive().optional()})},async({topic,limit})=>{
-    const rows=await search(env,topic,limit);
-    return {content:[{type:"text",text:JSON.stringify({topic,instruction:"Ground claims in supplied passages. Cite document and page/slide where available. Identify missing evidence rather than inventing details.",sources:rows.map((r,i)=>({source_number:i+1,document:r.document_title,location:r.location_label,passage:r.content,citation:r.citation}))},null,2)}]};
+  server.registerTool("search_knowledge",{description:"Search indexed text and OCR passages. Returns matching text with its source slide/page and associated embedded images as native MCP image content blocks.",inputSchema:z.object({query:z.string().min(2),limit:z.number().int().positive().max(30).optional(),include_images:z.boolean().optional(),image_limit:imageLimitSchema()})},async(args)=>{
+    const rows=await search(env,args.query,Math.min(30,args.limit||10));
+    const contentSections:Section[]=[];const attached=[];const seen=new Set<string>();
+    for(const row of rows) {
+      const doc=await readDocument(env,String(row.document_id));if(!doc) continue;
+      const index=doc.sections.findIndex(s=>(row.slide_number!=null&&s.slide===row.slide_number)||(row.page_number!=null&&s.page===row.page_number)||s.location===row.location_label);
+      const section=index>=0?doc.sections[index]:null;
+      const key=String(row.document_id)+":"+index;
+      const images=section?.images||[];
+      attached.push({...row,associated_images:images.map((im,i)=>({image_index:i,mime_type:im.mime_type||"image/jpeg",alt:im.alt||null,available:Boolean(im.data_uri)}))});
+      if(section&&images.length&&!seen.has(key)){contentSections.push(section);seen.add(key);}
+    }
+    const blocks=imageContentBlocks(contentSections,args.include_images??true,args.image_limit??4);
+    return {content:[{type:"text",text:JSON.stringify({query:args.query,search_type:"full_text_keyword_and_ocr",results:attached,image_payloads_included:blocks.length},null,2)},...blocks]};
   });
-  server.registerTool("list_collections",{description:"List study-material collections.",inputSchema:z.object({})},async()=>{
-    const rows=await env.DB.prepare("SELECT id,name,description,created_at FROM collections ORDER BY name").all();
-    return {content:[{type:"text",text:JSON.stringify(rows.results||[],null,2)}]};
+  server.registerTool("get_study_context",{description:"Retrieve relevant source-grounded text and OCR passages together with associated slide/page images as native MCP image content blocks.",inputSchema:z.object({topic:z.string().min(2),limit:z.number().int().positive().max(30).optional(),include_images:z.boolean().optional(),image_limit:imageLimitSchema()})},async(args)=>{
+    const rows=await search(env,args.topic,Math.min(30,args.limit||12));
+    const sources=[];const sections:Section[]=[];const seen=new Set<string>();
+    for(let i=0;i<rows.length;i++) {
+      const row=rows[i];const doc=await readDocument(env,String(row.document_id));if(!doc) continue;
+      const index=doc.sections.findIndex(s=>(row.slide_number!=null&&s.slide===row.slide_number)||(row.page_number!=null&&s.page===row.page_number)||s.location===row.location_label);
+      const section=index>=0?doc.sections[index]:null;const key=String(row.document_id)+":"+index;
+      const images=section?.images||[];
+      sources.push({source_number:sources.length+1,document:row.document_title,location:row.location_label,passage:row.content,citation:row.citation,associated_images:images.map((im,j)=>({image_index:j,mime_type:im.mime_type||"image/jpeg",alt:im.alt||null,available:Boolean(im.data_uri)}))});
+      if(section&&images.length&&!seen.has(key)){sections.push(section);seen.add(key);}
+    }
+    const blocks=imageContentBlocks(sections,args.include_images??true,args.image_limit??6);
+    return {content:[{type:"text",text:JSON.stringify({topic:args.topic,instruction:"Ground claims in supplied passages and visual content. Cite document and page/slide where available. Distinguish what is visible in images from extracted text; identify missing evidence rather than inventing details.",sources,image_payloads_included:blocks.length},null,2)},...blocks]};
+  });
+  server.registerTool("list_collections",{description:"List collections with document counts, searchable passage counts and embedded-image/OCR statistics.",inputSchema:z.object({})},async()=>{
+    const rows=await env.DB.prepare("SELECT id,name,description,created_at FROM collections ORDER BY name").all<Record<string,unknown>>();
+    const docs=await env.DB.prepare("SELECT id,collection,active_job_id,extracted_text FROM documents").all<{id:string;collection:string;active_job_id:string|null;extracted_text:string|null}>();
+    const summaries=(rows.results||[]).map(collection=>{
+      const members=(docs.results||[]).filter(doc=>doc.collection===collection.name);
+      let totalImages=0,ocrDocuments=0,documentsWithImages=0;
+      for(const doc of members){const sections=parseSections(doc.extracted_text);const count=sections.reduce((n,s)=>n+(s.images?.length||0),0);totalImages+=count;if(count)documentsWithImages++;if(sections.some(s=>Boolean(s.ocr_text?.trim())))ocrDocuments++;}
+      return {...collection,document_count:members.length,total_images:totalImages,documents_with_images:documentsWithImages,documents_with_ocr:ocrDocuments};
+    });
+    return {content:[{type:"text",text:JSON.stringify(summaries,null,2)}]};
   });
   if(writable) {
   server.registerTool("create_collection",{description:"Create a study-material collection.",inputSchema:z.object({name:z.string().trim().min(1).max(100),description:z.string().max(500).optional()})},async({name,description})=>{
@@ -276,7 +355,7 @@ function createMcpServer(env:Env,writable=false) {
     catch(error) { if(error instanceof Error&&/unique constraint/i.test(error.message)) return {isError:true,content:[{type:"text",text:"A collection with this name already exists."}]}; throw error; }
     return {content:[{type:"text",text:JSON.stringify({id,name,description:description||null})}]};
   });
-  server.registerTool("upload_document",{description:"Create and index a study document from browser-extracted text and compressed image sections. Supply a SHA-256 checksum of the original file. If the checksum already exists, choose merge or replace explicitly.",inputSchema:z.object({file_name:z.string().min(1).max(180),mime_type:z.string().min(1).max(120),file_size_bytes:z.number().int().positive().max(26214400),checksum:z.string().regex(/^[a-f0-9]{64}$/i),collection:z.string().max(100).optional(),description:z.string().max(1000).optional(),sections:z.array(z.object({text:z.string().max(500000),location:z.string().max(200),page:z.number().int().optional(),slide:z.number().int().optional(),section:z.string().max(200).optional(),images:z.array(z.object({data_uri:z.string().max(210000),mime_type:z.string(),alt:z.string().max(200)})).max(20).optional()})).min(1).max(5000),duplicate_strategy:z.enum(["merge","replace"]).optional()})},async(args)=>{
+  server.registerTool("upload_document",{description:"Create and index a study document from browser-extracted text and compressed image sections. Supply a SHA-256 checksum of the original file. If the checksum already exists, choose merge or replace explicitly.",inputSchema:z.object({file_name:z.string().min(1).max(180),mime_type:z.string().min(1).max(120),file_size_bytes:z.number().int().positive().max(26214400),checksum:z.string().regex(/^[a-f0-9]{64}$/i),collection:z.string().max(100).optional(),description:z.string().max(1000).optional(),sections:z.array(z.object({text:z.string().max(500000),location:z.string().max(200),page:z.number().int().optional(),slide:z.number().int().optional(),section:z.string().max(200).optional(),ocr_text:z.string().max(100000).optional(),images:z.array(z.object({data_uri:z.string().max(210000),mime_type:z.string(),alt:z.string().max(200)})).max(20).optional()})).min(1).max(5000),duplicate_strategy:z.enum(["merge","replace"]).optional()})},async(args)=>{
     const collection=(args.collection||"Unsorted").trim().slice(0,100);
     const existing=await env.DB.prepare("SELECT id,title,file_name,file_size_bytes,status,collection,extracted_text FROM documents WHERE checksum=?").bind(args.checksum.toLowerCase()).first<any>();
     if(existing) {
@@ -298,7 +377,7 @@ function createMcpServer(env:Env,writable=false) {
     try { const result=await indexSections(env,id,args.sections as Section[]); return {content:[{type:"text",text:JSON.stringify({duplicate:false,...result})}]}; }
     catch(error) { await env.DB.prepare("DELETE FROM documents WHERE id=?").bind(id).run(); throw error; }
   });
-  server.registerTool("update_document",{description:"Update document metadata and optionally replace its indexed text and images.",inputSchema:z.object({document_id:z.string().uuid(),title:z.string().min(1).max(180).optional(),file_name:z.string().min(1).max(180).optional(),collection:z.string().max(100).optional(),description:z.string().max(1000).nullable().optional(),sections:z.array(z.object({text:z.string().max(500000),location:z.string().max(200),page:z.number().int().optional(),slide:z.number().int().optional(),section:z.string().max(200).optional(),images:z.array(z.object({data_uri:z.string().max(210000),mime_type:z.string(),alt:z.string().max(200)})).max(20).optional()})).min(1).max(5000).optional()})},async(args)=>{
+  server.registerTool("update_document",{description:"Update document metadata and optionally replace its indexed text and images.",inputSchema:z.object({document_id:z.string().uuid(),title:z.string().min(1).max(180).optional(),file_name:z.string().min(1).max(180).optional(),collection:z.string().max(100).optional(),description:z.string().max(1000).nullable().optional(),sections:z.array(z.object({text:z.string().max(500000),location:z.string().max(200),page:z.number().int().optional(),slide:z.number().int().optional(),section:z.string().max(200).optional(),ocr_text:z.string().max(100000).optional(),images:z.array(z.object({data_uri:z.string().max(210000),mime_type:z.string(),alt:z.string().max(200)})).max(20).optional()})).min(1).max(5000).optional()})},async(args)=>{
     const row=await env.DB.prepare("SELECT id FROM documents WHERE id=?").bind(args.document_id).first();
     if(!row) return {isError:true,content:[{type:"text",text:"Document not found."}]};
     if(args.sections) await indexSections(env,args.document_id,args.sections as Section[]);
