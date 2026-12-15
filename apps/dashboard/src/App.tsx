@@ -274,7 +274,6 @@ async function extractOcrText(sections:Section[]):Promise<OcrResult> {
     }
   } catch {
     result.failed+=Math.min(candidates.length,maxImages);
-    result.skipped+=Math.max(0,candidates.length-maxImages);
   } finally {
     if(worker) await worker.terminate().catch(()=>undefined);
   }
