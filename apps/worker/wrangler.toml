@@ -17,7 +17,7 @@ migrations_dir = "migrations"
 
 [vars]
 APP_NAME = "ContextForge MCP"
-MAX_UPLOAD_MB = "25"
+MAX_UPLOAD_MB = "50"
 
 [triggers]
 crons = ["0 */6 * * *"]
