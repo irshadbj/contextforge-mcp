@@ -449,7 +449,7 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
         if(section.text?.trim()||section.ocr_text?.trim())textSections++;
         else if(section.images?.length)imageOnlySections++;
         if(section.ocr_text?.trim())ocrSections++;
-        skippedImageNotes+=Number(section.text?.match(/Note: (\\d+) embedded image\\(s\\) were skipped/)?.[1]||0);
+        skippedImageNotes+=Number(section.text?.match(/Note: (\d+) embedded image\\(s\\) were skipped/)?.[1]||0);
       }
     }
     const passageCount=await env.DB.prepare("SELECT COUNT(*) AS count FROM knowledge_chunks c JOIN documents d ON d.id=c.document_id AND d.active_job_id=c.job_id").first<{count:number}>();
