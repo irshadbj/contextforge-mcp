@@ -21,6 +21,11 @@ type DocumentRow = {
   collection: string; error_message?: string | null; created_at: string;
 };
 
+type DuplicateConflict = {
+  file: File; duplicate: { id: string; file_name: string }; sections: Section[];
+  checksum: string; description: string; collection: string; driveFileId?: string;
+  imageWarning: string; ocrWarning: string;
+};
 type ApiError = { code?: string; message?: string; category?: string; retryable?: boolean; request_id?: string; action?: string };
 function describeApiError(value: unknown, status: number, requestId?: string) {
   const detail = value && typeof value === "object" ? value as ApiError : {};
@@ -295,6 +300,8 @@ export default function Home() {
   const [files, setFiles] = useState<File[]>([]);
   const [skipBackgroundImages, setSkipBackgroundImages] = useState(true);
   const [uploadLogs, setUploadLogs] = useState<string[]>([]);
+  const [pendingConflicts, setPendingConflicts] = useState<DuplicateConflict[]>([]);
+  const [resolvingConflicts, setResolvingConflicts] = useState(false);
   const [collection, setCollection] = useState("Unsorted");
   const [newCollection, setNewCollection] = useState("");
   const [showCreateCollection, setShowCreateCollection] = useState(false);
@@ -342,7 +349,7 @@ export default function Home() {
 
   function logUpload(entry: string) { setUploadLogs((current) => [...current, new Date().toLocaleTimeString() + " · " + entry].slice(-250)); }
 
-  async function uploadOne(file: File): Promise<string> {
+  async function uploadOne(file: File, conflicts: DuplicateConflict[]): Promise<string> {
     if (file.size > 50 * 1024 * 1024) throw new Error("Maximum upload size is 50 MB.");
     const driveFileId=(file as File & {driveFileId?:string}).driveFileId;
     let stage = "Local file extraction";
@@ -378,24 +385,9 @@ export default function Home() {
         const duplicateData = await response.json() as { error?: { duplicate?: { id: string; file_name: string } } };
         const duplicate = duplicateData.error?.duplicate;
         if (!duplicate?.id) throw new Error("A duplicate file was detected, but its existing document could not be identified.");
-        const choice = driveFileId ? "REPLACE" : window.prompt("This exact file already exists as " + duplicate.file_name + ". Type MERGE to combine content or REPLACE to replace indexed content. Cancel to leave the library unchanged.");
-        const strategy = choice?.trim().toLowerCase();
-        if (strategy !== "merge" && strategy !== "replace") throw new Error("Duplicate upload cancelled. No library changes were made.");
-        stage = strategy === "merge" ? "Merging duplicate document" : "Replacing duplicate document";
-        const merged = await fetch("/api/documents/" + encodeURIComponent(duplicate.id) + "/duplicate", {
-          method: "POST", headers: { "content-type": "application/json" },
-          body: JSON.stringify({ sections, strategy, file_name: file.name, file_size_bytes: file.size, checksum, collection, description })
-        });
-        const result = await readJson<{ chunks?: number }>(merged);
-        logUpload("Saved duplicate strategy " + strategy + " for " + file.name + ".");
-        passageCount = result.chunks || 0;
-        if (passageCount === 0) {
-          const report = description + " No searchable text passages were generated; inspect the image inventory and OCR results. The document may still contain retrievable visual content.";
-          await fetch("/api/documents/" + encodeURIComponent(duplicate.id), { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ description: report.slice(0, 1000) }) });
-        }
-        if (driveFileId) await readJson(await fetch("/api/drive/attach",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({drive_file_id:driveFileId,document_id:duplicate.id})}));
-        await Promise.all([loadDocuments(), loadCollections()]);
-        return (strategy === "merge" ? "Merged " : "Replaced ") + file.name + " (" + formatBytes(file.size) + " · " + passageCount + " searchable passages)." + imageWarning + ocrWarning;
+        conflicts.push({ file, duplicate, sections, checksum, description, collection, driveFileId, imageWarning, ocrWarning });
+        logUpload("Duplicate conflict queued for end-of-batch review: " + file.name + " (existing: " + duplicate.file_name + ").");
+        return "Duplicate detected and queued for review: " + file.name + ". No existing content has been changed.";
       } else {
         const data = await readJson<{ document: { id: string } }>(response);
         stage = "Indexing extracted text in D1";
@@ -430,26 +422,71 @@ export default function Home() {
     setProcessingId("upload");
     const results: string[] = [];
     const failedFiles: File[] = [];
+    const conflicts: DuplicateConflict[] = [];
     try {
       for (let index = 0; index < files.length; index++) {
         const current = files[index];
         setMessage("Processing file " + (index + 1) + " of " + files.length + ": " + current.name + " (" + formatBytes(current.size) + ")");
         logUpload("Queue " + (index + 1) + "/" + files.length + ": " + current.name + ".");
         try {
-          results.push(await uploadOne(current));
+          results.push(await uploadOne(current, conflicts));
         } catch (error) {
           failedFiles.push(current);
           results.push("Failed " + current.name + " (" + formatBytes(current.size) + "): " + (error instanceof Error ? error.message : "Unexpected error."));
         }
       }
       setFiles(failedFiles);
+      setPendingConflicts(conflicts);
       await Promise.all([loadDocuments(), loadCollections()]);
       setMessage(results.join("\n"));
-      logUpload("Upload queue finished: " + (files.length - failedFiles.length) + " indexed, " + failedFiles.length + " failed.");
+      logUpload("Upload queue finished: " + (files.length - failedFiles.length - conflicts.length) + " indexed, " + conflicts.length + " duplicate conflict(s) awaiting your decision, " + failedFiles.length + " failed.");
     } finally {
       setBusy(false);
       setProcessingId("");
     }
+  }
+
+  async function resolveDuplicateConflict(conflict: DuplicateConflict, strategy: "merge" | "replace") {
+    setResolvingConflicts(true);
+    setMessage("");
+    try {
+      const response = await fetch("/api/documents/" + encodeURIComponent(conflict.duplicate.id) + "/duplicate", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sections: conflict.sections, strategy, file_name: conflict.file.name, file_size_bytes: conflict.file.size, checksum: conflict.checksum, collection: conflict.collection, description: conflict.description })
+      });
+      const result = await readJson<{ chunks?: number }>(response);
+      if ((result.chunks || 0) === 0) {
+        const report = conflict.description + " No searchable text passages were generated; inspect the image inventory and OCR results. The document may still contain retrievable visual content.";
+        await fetch("/api/documents/" + encodeURIComponent(conflict.duplicate.id), { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ description: report.slice(0, 1000) }) });
+      }
+      if (conflict.driveFileId) await readJson(await fetch("/api/drive/attach", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ drive_file_id: conflict.driveFileId, document_id: conflict.duplicate.id }) }));
+      setPendingConflicts(current => current.filter(item => item !== conflict));
+      logUpload((strategy === "merge" ? "Merged " : "Replaced ") + conflict.file.name + " into " + conflict.duplicate.file_name + " (" + (result.chunks || 0) + " searchable passages).");
+      await Promise.all([loadDocuments(), loadCollections()]);
+      return true;
+    } catch (error) {
+      logUpload("Could not " + strategy + " duplicate " + conflict.file.name + ": " + (error instanceof Error ? error.message : "Unexpected error."));
+      setMessage("Could not " + strategy + " " + conflict.file.name + ": " + (error instanceof Error ? error.message : "Unexpected error.") + " The conflict remains available for retry.");
+      return false;
+    } finally { setResolvingConflicts(false); }
+  }
+
+  async function resolveAllDuplicateConflicts(strategy: "merge" | "replace") {
+    if (!pendingConflicts.length || resolvingConflicts) return;
+    const confirmed = window.confirm(strategy === "merge"
+      ? "Merge all " + pendingConflicts.length + " duplicate files into their existing documents? This keeps existing content and adds new content."
+      : "Replace all " + pendingConflicts.length + " existing duplicate documents with the newly uploaded content? Existing indexed content will be replaced.");
+    if (!confirmed) return;
+    setResolvingConflicts(true);
+    const queue = [...pendingConflicts];
+    let completed = 0;
+    for (const conflict of queue) {
+      const ok = await resolveDuplicateConflict(conflict, strategy);
+      if (!ok) break;
+      completed++;
+    }
+    setResolvingConflicts(false);
+    if (completed) setMessage(strategy === "merge" ? "Merged " + completed + " duplicate file(s)." : "Replaced " + completed + " duplicate file(s).");
   }
 
   async function openDocument(doc: DocumentRow) {
@@ -584,6 +621,22 @@ export default function Home() {
         <label className="small uploadOption"><input type="checkbox" checked={skipBackgroundImages} onChange={(event) => setSkipBackgroundImages(event.target.checked)} /> Skip PowerPoint slide-background images (usually decorative). Disable this to preserve all background images.</label>
       </section>
       {message && <section className="notice" aria-live="polite"><strong>Upload &amp; indexing status</strong><p>{message}</p></section>}
+      {pendingConflicts.length > 0 && <section className="panel conflictPanel">
+        <div className="conflictHeader">
+          <div><strong>Duplicate conflicts · {pendingConflicts.length} awaiting decision</strong><p className="small muted">The upload queue has finished. Choose how each duplicate should be handled. No existing document is changed until you decide.</p></div>
+          <div className="conflictBulkActions">
+            <button type="button" disabled={resolvingConflicts} onClick={() => resolveAllDuplicateConflicts("merge")}>{resolvingConflicts ? "Processing…" : "Merge all"}</button>
+            <button type="button" className="dangerButton" disabled={resolvingConflicts} onClick={() => resolveAllDuplicateConflicts("replace")}>Replace all</button>
+          </div>
+        </div>
+        <div className="conflictList">{pendingConflicts.map((conflict,index) => <article className="conflictRow" key={conflict.duplicate.id + ":" + conflict.file.name + ":" + index}>
+          <div><strong>{conflict.file.name}</strong><span className="small muted">Already in library as: {conflict.duplicate.file_name} · {formatBytes(conflict.file.size)}</span></div>
+          <div className="conflictActions">
+            <button type="button" className="secondary" disabled={resolvingConflicts} onClick={() => resolveDuplicateConflict(conflict,"merge")}>Merge</button>
+            <button type="button" className="dangerButton" disabled={resolvingConflicts} onClick={() => resolveDuplicateConflict(conflict,"replace")}>Replace</button>
+          </div>
+        </article>)}</div>
+      </section>}
       {uploadLogs.length > 0 && <section className="uploadLog panel"><div className="uploadLogHeader"><strong>File processing log</strong><button type="button" className="miniButton" onClick={() => setUploadLogs([])}>Clear log</button></div><ol>{uploadLogs.map((entry,index) => <li key={index}>{entry}</li>)}</ol></section>}
       <section className="librarySection">
         <div className="libraryToolbar">
