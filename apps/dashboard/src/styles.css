@@ -72,3 +72,15 @@
 @media(max-width:720px){.presentationCard{align-items:flex-start;flex-wrap:wrap}.presentationCardActions{width:100%;justify-content:flex-end}.presentationLibraryHead{align-items:flex-start}.presentationStage{aspect-ratio:auto;min-height:72vh;padding:18px}.presentationSlide{padding:26px 0}.presentationSlide h1{font-size:30px}.presentationSlide h2{font-size:23px}.presentationControls button{min-width:0;flex:1;padding:9px 8px}.presentationToolbarTitle{order:3;flex-basis:100%}.presentationBarRow{grid-template-columns:1fr auto}.presentationBarTrack{grid-column:1/-1;grid-row:2}}
 
 .uploadOption{display:flex;align-items:center;gap:8px;margin-top:10px}.uploadOption input{width:auto}.uploadLog{margin-top:12px;padding:14px}.uploadLogHeader{display:flex;justify-content:space-between;align-items:center;gap:12px}.uploadLog ol{margin:10px 0 0;padding-left:22px;max-height:240px;overflow:auto;font:12px/1.5 ui-monospace,monospace}.uploadLog li{padding:2px 0;overflow-wrap:anywhere}.previewHeaderActions{display:flex;align-items:center;gap:8px;flex-shrink:0}.previewHeaderActions .miniButton{white-space:nowrap}@media(max-width:600px){.previewHeaderActions{flex-wrap:wrap;justify-content:flex-end}.previewHeaderActions .miniButton{font-size:11px}}
+
+
+/* Batch duplicate conflict review */
+.conflictPanel { margin: 16px 0; }
+.conflictHeader { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; flex-wrap:wrap; }
+.conflictHeader p { margin:6px 0 0; }
+.conflictBulkActions,.conflictActions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.conflictList { display:grid; gap:0; margin-top:14px; }
+.conflictRow { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:12px 0; border-top:1px solid var(--border, #e5e7eb); }
+.conflictRow > div:first-child { display:grid; gap:4px; min-width:0; }
+.conflictRow .small { overflow-wrap:anywhere; }
+@media (max-width:640px) { .conflictRow { align-items:flex-start; flex-direction:column; } .conflictActions { width:100%; } }
