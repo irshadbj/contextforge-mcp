@@ -537,7 +537,7 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
   }
   if(path.startsWith("/api/drive/")) return handleDriveApi(request,env,path);
   if(path==="/api/diagnostics"&&request.method==="GET") {
-    const required=["collections","documents","knowledge_chunks","knowledge_chunks_fts","ingestion_jobs","google_drive_connections","google_drive_oauth_states","google_drive_sources","google_drive_sync_state","presentations","presentation_slides"];
+    const required=["app_settings","collections","documents","knowledge_chunks","knowledge_chunks_fts","ingestion_jobs","google_drive_connections","google_drive_oauth_states","google_drive_sources","google_drive_sync_state","presentations","presentation_slides"];
     const rows=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','view') ORDER BY name").all<{name:string}>();
     const present=(rows.results||[]).map(row=>row.name);
     const missing=required.filter(name=>!present.includes(name));
