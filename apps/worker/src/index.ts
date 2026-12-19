@@ -98,16 +98,87 @@ async function sign(value:string, secret:string) {
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(value));
   return btoa(String.fromCharCode(...new Uint8Array(sig))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/g,"");
 }
-async function session(request:Request, env:Env) {
-  const token = request.headers.get("cookie")?.split(";").map(x=>x.trim()).find(x=>x.startsWith("contextforge_session="))?.split("=").slice(1).join("=");
-  if (!token || !env.SESSION_SECRET) return false;
-  const [expiry, signature] = token.split(".");
-  if (!expiry || !signature || !/^\d+$/.test(expiry) || Number(expiry) < Date.now()) return false;
-  return signature === await sign(expiry, env.SESSION_SECRET);
-}
 function sessionCookie(value:string, maxAge:number) {
   return "contextforge_session="+value+"; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age="+maxAge;
 }
+function bytesToBase64(bytes:Uint8Array) { return btoa(String.fromCharCode(...bytes)); }
+function base64ToBytes(value:string) { return Uint8Array.from(atob(value),c=>c.charCodeAt(0)); }
+async function settingsCryptoKey(env:Env) {
+  if(!env.SESSION_SECRET) throw new Error("SESSION_SECRET must be configured before dashboard settings can be encrypted.");
+  const material=await crypto.subtle.importKey("raw",new TextEncoder().encode(env.SESSION_SECRET),"HKDF",false,["deriveKey"]);
+  return crypto.subtle.deriveKey({name:"HKDF",hash:"SHA-256",salt:new TextEncoder().encode("ContextForge settings encryption v1"),info:new TextEncoder().encode("D1 encrypted application settings")},material,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+}
+async function encryptSetting(env:Env,value:string) {
+  const iv=crypto.getRandomValues(new Uint8Array(12)),key=await settingsCryptoKey(env);
+  const cipher=await crypto.subtle.encrypt({name:"AES-GCM",iv},key,new TextEncoder().encode(value));
+  return "v1."+bytesToBase64(iv)+"."+bytesToBase64(new Uint8Array(cipher));
+}
+async function decryptSetting(env:Env,value:string) {
+  const [version,iv,cipher]=value.split(".");
+  if(version!=="v1"||!iv||!cipher) throw new Error("An encrypted dashboard setting has an unsupported format.");
+  const key=await settingsCryptoKey(env);
+  const plain=await crypto.subtle.decrypt({name:"AES-GCM",iv:base64ToBytes(iv)},key,base64ToBytes(cipher));
+  return new TextDecoder().decode(plain);
+}
+async function readSettings(env:Env) {
+  const rows=await env.DB.prepare("SELECT setting_key,value_cipher FROM app_settings").all<{setting_key:string;value_cipher:string}>();
+  const values:Record<string,string>={};
+  for(const row of rows.results||[]) values[row.setting_key]=await decryptSetting(env,row.value_cipher);
+  return values;
+}
+async function getSetting(env:Env,key:string) {
+  const row=await env.DB.prepare("SELECT value_cipher FROM app_settings WHERE setting_key=?").bind(key).first<{value_cipher:string}>();
+  return row?decryptSetting(env,row.value_cipher):null;
+}
+async function putSetting(env:Env,key:string,value:string) {
+  await env.DB.prepare("INSERT INTO app_settings(setting_key,value_cipher) VALUES(?,?) ON CONFLICT(setting_key) DO UPDATE SET value_cipher=excluded.value_cipher,updated_at=datetime('now')").bind(key,await encryptSetting(env,value)).run();
+}
+async function deleteSetting(env:Env,key:string) { await env.DB.prepare("DELETE FROM app_settings WHERE setting_key=?").bind(key).run(); }
+async function loadRuntimeSettings(env:Env):Promise<Env> {
+  const values=await readSettings(env),runtime={...env};
+  if(values.admin_api_key) runtime.ADMIN_API_KEY=values.admin_api_key;
+  if(values.app_name) runtime.APP_NAME=values.app_name;
+  if(values.max_upload_mb) runtime.MAX_UPLOAD_MB=values.max_upload_mb;
+  if(values.google_client_id) runtime.GOOGLE_CLIENT_ID=values.google_client_id;
+  if(values.google_client_secret) runtime.GOOGLE_CLIENT_SECRET=values.google_client_secret;
+  if(values.google_api_key) runtime.GOOGLE_API_KEY=values.google_api_key;
+  if(values.google_cloud_project_number) runtime.GOOGLE_CLOUD_PROJECT_NUMBER=values.google_cloud_project_number;
+  if(!runtime.GOOGLE_TOKEN_ENCRYPTION_KEY&&runtime.SESSION_SECRET) {
+    const material=await crypto.subtle.importKey("raw",new TextEncoder().encode(runtime.SESSION_SECRET),"HKDF",false,["deriveBits"]);
+    const raw=await crypto.subtle.deriveBits({name:"HKDF",hash:"SHA-256",salt:new TextEncoder().encode("ContextForge Drive token encryption v1"),info:new TextEncoder().encode("Google Drive OAuth token storage")},material,256);
+    runtime.GOOGLE_TOKEN_ENCRYPTION_KEY=bytesToBase64(new Uint8Array(raw));
+  }
+  return runtime;
+}
+async function authVersion(env:Env) { return (await getSetting(env,"auth_version"))||"0"; }
+async function makeSession(env:Env) {
+  const expiry=String(Date.now()+7*24*60*60*1000),version=await authVersion(env),signed=expiry+"."+version;
+  return sessionCookie(signed+"."+await sign(signed,env.SESSION_SECRET),604800);
+}
+async function session(request:Request,env:Env) {
+  const token=request.headers.get("cookie")?.split(";").map(x=>x.trim()).find(x=>x.startsWith("contextforge_session="))?.split("=").slice(1).join("=");
+  if(!token||!env.SESSION_SECRET) return false;
+  const parts=token.split("."),expiry=parts[0];
+  if(!expiry||!/^\\d+$/.test(expiry)||Number(expiry)<Date.now()) return false;
+  const currentVersion=await authVersion(env),version=parts.length===3?parts[1]:"0",signature=parts.length===3?parts[2]:parts[1];
+  if(version!==currentVersion||!signature) return false;
+  return signature===await sign(expiry+"."+version,env.SESSION_SECRET);
+}
+async function hashPassword(password:string) {
+  const salt=crypto.getRandomValues(new Uint8Array(16)),material=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);
+  const bits=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt,iterations:210000},material,256);
+  return bytesToBase64(salt)+"."+bytesToBase64(new Uint8Array(bits));
+}
+async function verifyPassword(env:Env,password:string) {
+  const saved=await getSetting(env,"dashboard_password_hash");
+  if(!saved) return Boolean(env.DASHBOARD_PASSWORD)&&password===env.DASHBOARD_PASSWORD;
+  const [salt,expected]=saved.split(".");
+  if(!salt||!expected) return false;
+  const material=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);
+  const bits=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt:base64ToBytes(salt),iterations:210000},material,256);
+  return bytesToBase64(new Uint8Array(bits))===expected;
+}
+
 async function validFile(file:File, ext:string) {
   const b = new Uint8Array(await file.slice(0,8).arrayBuffer());
   const starts = (s:number[]) => s.every((v,i)=>b[i]===v);
@@ -431,12 +502,39 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
   if(path==="/api/session"&&request.method==="GET") return json({authenticated:await session(request,env)});
   if(path==="/api/session"&&request.method==="POST") {
     const body=await request.json().catch(()=>null) as {password?:string}|null;
-    if(!body||typeof body.password!=="string"||!env.DASHBOARD_PASSWORD||body.password!==env.DASHBOARD_PASSWORD) return errorResponse("The password is incorrect or dashboard authentication is not configured.",401,requestId,"LOGIN_FAILED","Verify the dashboard password secret in Worker settings.");
-    const expiry=String(Date.now()+7*24*60*60*1000);
-    return new Response(JSON.stringify({authenticated:true}),{headers:{"content-type":"application/json","set-cookie":sessionCookie(expiry+"."+await sign(expiry,env.SESSION_SECRET),604800)}});
+    if(!body||typeof body.password!=="string"||!await verifyPassword(env,body.password)) return errorResponse("The password is incorrect or dashboard authentication is not configured.",401,requestId,"LOGIN_FAILED","Verify the dashboard password or reset the Worker secret.");
+    return new Response(JSON.stringify({authenticated:true}),{headers:{"content-type":"application/json","set-cookie":await makeSession(env)}});
   }
   if(path==="/api/session"&&request.method==="DELETE") return new Response(JSON.stringify({authenticated:false}),{headers:{"content-type":"application/json","set-cookie":sessionCookie("",0)}});
   if(!await session(request,env)) return errorResponse("Your session has expired or is not valid.",401,requestId,"AUTHENTICATION_REQUIRED","Sign in again, then repeat the operation.");
+
+  if(path==="/api/settings"&&request.method==="GET") {
+    const values=await readSettings(env);
+    const google={client_id:Boolean(values.google_client_id||env.GOOGLE_CLIENT_ID),client_secret:Boolean(values.google_client_secret||env.GOOGLE_CLIENT_SECRET),api_key:Boolean(values.google_api_key||env.GOOGLE_API_KEY),project_number:Boolean(values.google_cloud_project_number||env.GOOGLE_CLOUD_PROJECT_NUMBER)};
+    return json({app_name:env.APP_NAME||"ContextForge MCP",max_upload_mb:Number(env.MAX_UPLOAD_MB)||50,admin_api_key_configured:Boolean(env.ADMIN_API_KEY),dashboard_password_configured:Boolean(values.dashboard_password_hash||env.DASHBOARD_PASSWORD),session_secret_configured:Boolean(env.SESSION_SECRET),google_drive:google,google_drive_configured:Object.values(google).every(Boolean)});
+  }
+  if(path==="/api/settings"&&request.method==="POST") {
+    const body=await request.json().catch(()=>null) as Record<string,unknown>|null;
+    if(!body) return errorResponse("A settings object is required.",400,requestId,"SETTINGS_REQUIRED");
+    if(body.app_name!==undefined) { if(typeof body.app_name!=="string"||!body.app_name.trim()||body.app_name.trim().length>80) return errorResponse("Application name must contain 1–80 characters.",400,requestId,"INVALID_APP_NAME"); await putSetting(env,"app_name",body.app_name.trim()); }
+    if(body.max_upload_mb!==undefined) { const limit=Number(body.max_upload_mb); if(!Number.isInteger(limit)||limit<1||limit>100) return errorResponse("Maximum upload size must be a whole number from 1 to 100 MB.",400,requestId,"INVALID_UPLOAD_LIMIT"); await putSetting(env,"max_upload_mb",String(limit)); }
+    if(body.admin_api_key!==undefined&&body.admin_api_key!=="") { if(typeof body.admin_api_key!=="string"||body.admin_api_key.length<32||body.admin_api_key.length>512) return errorResponse("Admin API keys must be 32–512 characters.",400,requestId,"INVALID_ADMIN_API_KEY"); await putSetting(env,"admin_api_key",body.admin_api_key); }
+    if(body.clear_admin_api_key===true) await deleteSetting(env,"admin_api_key");
+    const googleFields=["google_client_id","google_client_secret","google_api_key","google_cloud_project_number"];
+    for(const key of googleFields) if(body[key]!==undefined&&body[key]!=="") { if(typeof body[key]!=="string"||(body[key] as string).length>2000) return errorResponse("Google Drive settings contain an invalid value.",400,requestId,"INVALID_GOOGLE_SETTING"); await putSetting(env,key,body[key] as string); }
+    if(Array.isArray(body.clear_google_fields)) for(const key of body.clear_google_fields) if(typeof key==="string"&&googleFields.includes(key)) await deleteSetting(env,key);
+    const refreshed=await loadRuntimeSettings(env);
+    return json({saved:true,settings:{app_name:refreshed.APP_NAME||"ContextForge MCP",max_upload_mb:Number(refreshed.MAX_UPLOAD_MB)||50,admin_api_key_configured:Boolean(refreshed.ADMIN_API_KEY),google_drive_configured:Boolean(refreshed.GOOGLE_CLIENT_ID&&refreshed.GOOGLE_CLIENT_SECRET&&refreshed.GOOGLE_API_KEY&&refreshed.GOOGLE_CLOUD_PROJECT_NUMBER)}});
+  }
+  if(path==="/api/settings/password"&&request.method==="POST") {
+    const body=await request.json().catch(()=>null) as {current_password?:string;new_password?:string}|null;
+    if(!body||typeof body.current_password!=="string"||typeof body.new_password!=="string") return errorResponse("Current and new passwords are required.",400,requestId,"PASSWORD_FIELDS_REQUIRED");
+    if(!await verifyPassword(env,body.current_password)) return errorResponse("Current password is incorrect.",401,requestId,"CURRENT_PASSWORD_INVALID");
+    if(body.new_password.length<12||body.new_password.length>256) return errorResponse("New password must be 12–256 characters.",400,requestId,"WEAK_PASSWORD","Use a unique password with at least 12 characters.");
+    await putSetting(env,"dashboard_password_hash",await hashPassword(body.new_password));
+    await putSetting(env,"auth_version",String(Number(await authVersion(env))+1));
+    return new Response(JSON.stringify({changed:true,authenticated:true}),{headers:{"content-type":"application/json","cache-control":"no-store","set-cookie":await makeSession(env)}});
+  }
   if(path.startsWith("/api/drive/")) return handleDriveApi(request,env,path);
   if(path==="/api/diagnostics"&&request.method==="GET") {
     const required=["collections","documents","knowledge_chunks","knowledge_chunks_fts","ingestion_jobs","google_drive_connections","google_drive_oauth_states","google_drive_sources","google_drive_sync_state","presentations","presentation_slides"];
@@ -613,18 +711,21 @@ export default {
     try {
       const url=new URL(request.url);
       if(request.method==="GET"&&url.pathname==="/health") response=json({status:"ok",service:"ContextForge MCP",version:"1.1.0",platform:"cloudflare",search:"D1 FTS5",request_id:requestId});
-      else if(url.pathname==="/mcp") {
-        if(!["POST","GET","DELETE"].includes(request.method)) response=json({error:{code:"METHOD_NOT_ALLOWED",message:"This HTTP method is not supported for the MCP endpoint.",category:"request",retryable:false,request_id:requestId,action:"Use POST, GET, or DELETE."}},405);
-        else {
-          const admin=bearer(request,env);
-          const scope=admin?"contextforge.read contextforge.write":await validateOAuthBearer(request,env);
-          if(!scope) response=new Response(JSON.stringify({error:{code:"AUTHENTICATION_REQUIRED",message:"A valid bearer token is required.",category:"authentication",retryable:false,request_id:requestId,action:"Complete OAuth authorization or configure the legacy API key."}}),{status:401,headers:{"content-type":"application/json","www-authenticate":'Bearer resource_metadata="'+url.origin+'/.well-known/oauth-protected-resource/mcp"'}});
-          else response=await createMcpHandler(()=>createMcpServer(env,admin||scope.includes("contextforge.write"))).fetch(request);
-        }
-      } else if(url.pathname==="/drive/callback"&&request.method==="GET") response=await handleDriveCallback(request,env);
-      else if(isOAuthPath(url.pathname)) response=await handleOAuth(request,env,url.pathname);
-      else if(url.pathname.startsWith("/api/")) response=await api(request,env,url.pathname,requestId);
-      else response=await env.ASSETS.fetch(request);
+      else {
+        const runtimeEnv=await loadRuntimeSettings(env);
+        if(url.pathname==="/mcp") {
+          if(!["POST","GET","DELETE"].includes(request.method)) response=json({error:{code:"METHOD_NOT_ALLOWED",message:"This HTTP method is not supported for the MCP endpoint.",category:"request",retryable:false,request_id:requestId,action:"Use POST, GET, or DELETE."}},405);
+          else {
+            const admin=bearer(request,runtimeEnv);
+            const scope=admin?"contextforge.read contextforge.write":await validateOAuthBearer(request,runtimeEnv);
+            if(!scope) response=new Response(JSON.stringify({error:{code:"AUTHENTICATION_REQUIRED",message:"A valid bearer token is required.",category:"authentication",retryable:false,request_id:requestId,action:"Complete OAuth authorization or configure the legacy API key."}}),{status:401,headers:{"content-type":"application/json","www-authenticate":'Bearer resource_metadata="'+url.origin+'/.well-known/oauth-protected-resource/mcp"'}});
+            else response=await createMcpHandler(()=>createMcpServer(runtimeEnv,admin||scope.includes("contextforge.write"))).fetch(request);
+          }
+        } else if(url.pathname==="/drive/callback"&&request.method==="GET") response=await handleDriveCallback(request,runtimeEnv);
+        else if(isOAuthPath(url.pathname)) response=await handleOAuth(request,runtimeEnv,url.pathname);
+        else if(url.pathname.startsWith("/api/")) response=await api(request,runtimeEnv,url.pathname,requestId);
+        else response=await runtimeEnv.ASSETS.fetch(request);
+      }
     } catch(error) {
       const mapped=describeError(error,requestId);
       logFailure(error,request,requestId,mapped.payload.code);
@@ -637,6 +738,6 @@ export default {
     return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
   },
   async scheduled(_event:ScheduledController,env:Env,ctx:ExecutionContext) {
-    ctx.waitUntil(scheduledDriveSync(env).catch(error=>console.error(JSON.stringify({event:"google_drive_scheduled_sync_failed",message:error instanceof Error?error.message:"Unknown error"}))));
+    ctx.waitUntil(loadRuntimeSettings(env).then(runtime=>scheduledDriveSync(runtime)).catch(error=>console.error(JSON.stringify({event:"google_drive_scheduled_sync_failed",message:error instanceof Error?error.message:"Unknown error"}))));
   }
 };
