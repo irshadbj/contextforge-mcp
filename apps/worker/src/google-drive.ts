@@ -98,7 +98,7 @@ export async function handleDriveApi(request:Request,env:DriveEnv,path:string) {
   if(path==="/api/drive/status"&&request.method==="GET") {
     const row=await connection(env);
     const sources=await env.DB.prepare("SELECT COUNT(*) AS total,SUM(CASE WHEN sync_status='stale' THEN 1 ELSE 0 END) AS stale,SUM(CASE WHEN sync_status='missing' THEN 1 ELSE 0 END) AS missing FROM google_drive_sources").first<{total:number;stale:number;missing:number}>();
-    return json({connected:Boolean(row),google_email:row?.google_email||null,scopes:row?.granted_scopes||null,source_count:sources?.total||0,stale_count:sources?.stale||0,missing_count:sources?.missing||0});
+    return json({configured:true,connected:Boolean(row),google_email:row?.google_email||null,scopes:row?.granted_scopes||null,source_count:sources?.total||0,stale_count:sources?.stale||0,missing_count:sources?.missing||0});
   }
   if(path==="/api/drive/picker-config"&&request.method==="GET") {
     if(!env.GOOGLE_API_KEY||!env.GOOGLE_CLOUD_PROJECT_NUMBER) return json({error:"Google Picker API key or Cloud project number is not configured."},503);
