@@ -9,7 +9,7 @@ type Settings = {
   google_drive: { client_id: boolean; client_secret: boolean; api_key: boolean; project_number: boolean };
   google_drive_configured: boolean;
 };
-type Props = { onLibrary: () => void; onPresentations: () => void; onLogout: () => void };
+type Props = { onLibrary: () => void; onPresentations: () => void; onLogout: () => void; forcePasswordChange?: boolean };
 async function requestJson<T>(response: Response): Promise<T> {
   const data = await response.json().catch(() => ({})) as any;
   if (!response.ok) {
@@ -18,7 +18,7 @@ async function requestJson<T>(response: Response): Promise<T> {
   }
   return data as T;
 }
-export default function SettingsPanel({ onLibrary, onPresentations, onLogout }: Props) {
+export default function SettingsPanel({ onLibrary, onPresentations, onLogout, forcePasswordChange = false }: Props) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [appName, setAppName] = useState("ContextForge MCP");
   const [maxUploadMb, setMaxUploadMb] = useState("50");
