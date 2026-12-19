@@ -92,7 +92,7 @@ The dashboard password is stored as a salted PBKDF2 hash encrypted in D1. Other 
 
 Current limits:
 - Original file size: 50 MB by default; adjustable from 1–100 MB in Dashboard → Settings.
-- Extracted text and OCR: up to 1,000,000 characters per document.
+- Extracted text and OCR: up to 500,000 characters per document.
 - Browser-based English OCR processes supported embedded images, up to 60 images per file.
 - Compressed image payload is subject to the per-document storage budget.
 - Legacy DOC/PPT files must be converted to DOCX/PPTX.
