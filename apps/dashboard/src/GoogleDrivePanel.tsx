@@ -118,7 +118,7 @@ export default function GoogleDrivePanel({onFile,busy=false}:Props) {
         <div className="driveSourceInfo"><strong>{source.name}</strong><span className="muted small">{source.mime_type} · {source.sync_status}</span></div>
         <button type="button" className="miniButton" disabled={working||busy||source.sync_status==="missing"||source.mime_type==="application/vnd.google-apps.folder"} onClick={()=>importSource(source)}>Import / refresh</button>
       </div>)}</div> : <div className="empty">No Drive files selected yet.</div>}
-    </> : <div className="toolbar"><button type="button" disabled={working||loading||!configured} onClick={connect}>Connect Google Drive</button>{!configured&&<span className="muted small">Optional: add the Google Drive Worker variables and secrets to enable this source. Local uploads work without them.</span>}</div>}
+    </> : <div className="toolbar"><button type="button" disabled={working||loading||!configured} onClick={connect}>Connect Google Drive</button>{!configured&&<span className="muted small">Optional: configure Google Drive credentials in Dashboard → Settings. Local uploads work without Drive.</span>}</div>}
     {message&&<div className="notice">{message}</div>}
   </section>;
 }
