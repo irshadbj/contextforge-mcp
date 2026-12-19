@@ -159,7 +159,7 @@ async function session(request:Request,env:Env) {
   const token=request.headers.get("cookie")?.split(";").map(x=>x.trim()).find(x=>x.startsWith("contextforge_session="))?.split("=").slice(1).join("=");
   if(!token||!env.SESSION_SECRET) return false;
   const parts=token.split("."),expiry=parts[0];
-  if(!expiry||!/^\\d+$/.test(expiry)||Number(expiry)<Date.now()) return false;
+  if(!expiry||!/^\d+$/.test(expiry)||Number(expiry)<Date.now()) return false;
   const currentVersion=await authVersion(env),version=parts.length===3?parts[1]:"0",signature=parts.length===3?parts[2]:parts[1];
   if(version!==currentVersion||!signature) return false;
   return signature===await sign(expiry+"."+version,env.SESSION_SECRET);
