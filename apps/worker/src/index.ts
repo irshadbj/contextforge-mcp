@@ -480,8 +480,7 @@ function createMcpServer(env:Env,writable=false) {
 }
 async function upload(request:Request,env:Env,requestId:string) {
   if(!await session(request,env)) return errorResponse("Your session has expired or is not valid.",401,requestId,"AUTHENTICATION_REQUIRED","Sign in again, then repeat the operation.");
-  const mustChangeDashboardPassword=!(await getSetting(env,"dashboard_password_hash"));
-  if(mustChangeDashboardPassword&&!((path==="/api/settings"&&request.method==="GET")||(path==="/api/settings/password"&&request.method==="POST"))) return errorResponse("You must change the default dashboard password before using ContextForge.",428,requestId,"PASSWORD_CHANGE_REQUIRED","Open Dashboard Settings and set a new password.");
+
   const body=await request.json().catch(()=>null) as {file_name?:string;file_size_bytes?:number;collection?:string;checksum?:string;description?:string}|null;
   if(!body||typeof body.file_name!=="string"||!body.file_name.trim()) return errorResponse("A file name is required.",400,requestId,"FILE_NAME_REQUIRED","Choose a supported file and try again.");
   const fileName=body.file_name.trim().slice(0,180);
