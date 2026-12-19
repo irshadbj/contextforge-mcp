@@ -160,8 +160,10 @@ async function session(request:Request,env:Env) {
   if(!token||!env.SESSION_SECRET) return false;
   const parts=token.split("."),expiry=parts[0];
   if(!expiry||!/^\d+$/.test(expiry)||Number(expiry)<Date.now()) return false;
-  const currentVersion=await authVersion(env),version=parts.length===3?parts[1]:"0",signature=parts.length===3?parts[2]:parts[1];
-  if(version!==currentVersion||!signature) return false;
+  const currentVersion=await authVersion(env);
+  if(parts.length===2) return currentVersion==="0"&&parts[1]===await sign(expiry,env.SESSION_SECRET);
+  const version=parts[1],signature=parts[2];
+  if(parts.length!==3||version!==currentVersion||!signature) return false;
   return signature===await sign(expiry+"."+version,env.SESSION_SECRET);
 }
 async function hashPassword(password:string) {
