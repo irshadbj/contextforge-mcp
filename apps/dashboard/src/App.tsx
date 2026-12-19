@@ -294,7 +294,7 @@ async function extractOcrText(sections:Section[]):Promise<OcrResult> {
 }
 export default function Home() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
-  const [mustChangePassword, setMustChangePassword] = useState(false);
+  const [passwordIsDefault, setPasswordIsDefault] = useState(false);
   const [activeView, setActiveView] = useState<"library" | "presentations" | "settings">("library");
   const [maxUploadMb, setMaxUploadMb] = useState(50);
   const [password, setPassword] = useState("");
@@ -337,11 +337,10 @@ export default function Home() {
   }, [authenticated, activeView]);
 
   useEffect(() => {
-    fetch("/api/session").then((response) => readJson<{ authenticated: boolean; must_change_password?: boolean }>(response)).then(async (data) => {
+    fetch("/api/session").then((response) => readJson<{ authenticated: boolean; password_is_default?: boolean }>(response)).then(async (data) => {
       setAuthenticated(Boolean(data.authenticated));
-      setMustChangePassword(Boolean(data.must_change_password));
-      if (data.authenticated && data.must_change_password) setActiveView("settings");
-      if (data.authenticated && !data.must_change_password) {
+      setPasswordIsDefault(Boolean(data.password_is_default));
+      if (data.authenticated) {
         try { await Promise.all([loadDocuments(), loadCollections()]); }
         catch (error) { setMessage(error instanceof Error ? error.message : "Could not load documents."); }
       }
@@ -352,10 +351,9 @@ export default function Home() {
     event.preventDefault(); setBusy(true); setMessage("");
     try {
       const response = await fetch("/api/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password }) });
-      const result = await readJson<{ authenticated?: boolean; must_change_password?: boolean }>(response);
-      setAuthenticated(true); setPassword(""); setMustChangePassword(Boolean(result.must_change_password));
-      if (result.must_change_password) setActiveView("settings");
-      else await Promise.all([loadDocuments(), loadCollections()]);
+      const result = await readJson<{ authenticated?: boolean; password_is_default?: boolean }>(response);
+      setAuthenticated(true); setPassword(""); setPasswordIsDefault(Boolean(result.password_is_default));
+      await Promise.all([loadDocuments(), loadCollections()]);
     } catch (error) { setMessage(error instanceof Error ? error.message : "Login failed."); }
     finally { setBusy(false); }
   }
@@ -598,12 +596,12 @@ export default function Home() {
           <button disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
         </form>
         {message && <p className="notice">{message}</p>}
-        <p className="small muted">Initial password: admin (unless overridden by the DASHBOARD_PASSWORD Worker secret). You will be required to change it after signing in.</p>
+        <p className="small muted">Initial password: admin (unless overridden by the DASHBOARD_PASSWORD Worker variable). For security, change the default password after signing in.</p>
       </section>
     </main>
   );
 
-  if (activeView === "settings") return <SettingsPanel onLibrary={() => { if (!mustChangePassword) setActiveView("library"); }} onPresentations={() => { if (!mustChangePassword) setActiveView("presentations"); }} onLogout={logout} forcePasswordChange={mustChangePassword} />;
+  if (activeView === "settings") return <SettingsPanel onLibrary={() => setActiveView("library")} onPresentations={() => setActiveView("presentations")} onLogout={logout} forcePasswordChange={false} suggestDefaultPassword={passwordIsDefault} />;
 
   if (activeView === "presentations") return (
     <main className="shell">
@@ -613,6 +611,7 @@ export default function Home() {
         <button className="secondary presentationNavButton" onClick={() => setActiveView("settings")}>Settings</button>
         <button className="logoutButton" onClick={logout}><span aria-hidden="true">↗</span> Sign out</button>
       </header>
+      {passwordIsDefault && <section className="notice" role="status">Security recommendation: your dashboard is still using the default password <strong>admin</strong>. Change it in Settings → Dashboard password.</section>}
       <PresentationLibrary />
       <footer className="footer"><span>ContextForge · AI-authored presentation storage and viewer.</span><a href="/mcp" target="_blank" rel="noreferrer">MCP endpoint ↗</a></footer>
     </main>
@@ -626,6 +625,7 @@ export default function Home() {
         <button className="secondary presentationNavButton" onClick={() => setActiveView("settings")}>Settings</button>
         <button className="logoutButton" onClick={logout}><span aria-hidden="true">↗</span> Sign out</button>
       </header>
+      {passwordIsDefault && <section className="notice" role="status">Security recommendation: your dashboard is still using the default password <strong>admin</strong>. Change it in Settings → Dashboard password.</section>}
       <GoogleDrivePanel onFile={(selected) => { setFiles((current) => [...current, selected]); setMessage("Added " + selected.name + " to the upload queue."); }} busy={busy} />
       <section className="panel addPanel">
         <form onSubmit={upload} className="uploadGrid">
