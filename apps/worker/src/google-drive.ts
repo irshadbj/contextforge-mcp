@@ -84,11 +84,11 @@ export async function handleDriveApi(request:Request,env:DriveEnv,path:string) {
   if(!configured) {
     if(path==="/api/drive/status"&&request.method==="GET") return json({configured:false,connected:false,google_email:null,scopes:null,source_count:0,stale_count:0,missing_count:0});
     if(path==="/api/drive/sources"&&request.method==="GET") return json([]);
-    if(path==="/api/drive/connect"||path==="/api/drive/picker-config") return json({error:"Google Drive is optional and is not configured. Add all five Google Drive Worker variables/secrets to enable it."},503);
+    if(path==="/api/drive/connect"||path==="/api/drive/picker-config") return json({error:"Google Drive is optional. Configure its OAuth and Picker credentials in Dashboard → Settings to enable it."},503);
     return json({error:"Google Drive is not configured. Local uploads and indexing are unaffected."},503);
   }
   if(path==="/api/drive/connect"&&request.method==="GET") {
-    if(!env.GOOGLE_CLIENT_ID||!env.GOOGLE_CLIENT_SECRET||!env.GOOGLE_TOKEN_ENCRYPTION_KEY) return json({error:"Google Drive integration is not configured. Add the required Worker secrets first."},503);
+    if(!env.GOOGLE_CLIENT_ID||!env.GOOGLE_CLIENT_SECRET||!env.GOOGLE_TOKEN_ENCRYPTION_KEY) return json({error:"Google Drive integration is not configured. Add its credentials in Dashboard → Settings first."},503);
     const state=random(32);
     await env.DB.prepare("DELETE FROM google_drive_oauth_states WHERE expires_at<?").bind(Date.now()).run();
     await env.DB.prepare("INSERT INTO google_drive_oauth_states(state_hash,expires_at) VALUES(?,?)").bind(await digest(state),Date.now()+10*60*1000).run();
