@@ -67,10 +67,10 @@ After the first deployment, open **Workers & Pages → contextforge-mcp → Sett
 | Secret name | Purpose |
 |---|---|
 | `ADMIN_API_KEY` | Initial MCP bearer token. It can later be replaced from Dashboard → Settings. |
-| `DASHBOARD_PASSWORD` | Initial dashboard password. It can later be changed from Dashboard → Settings. |
+| `DASHBOARD_PASSWORD` | Optional override for the initial dashboard password. If omitted, the initial password is `admin`. |
 | `SESSION_SECRET` | Signs dashboard sessions and derives encryption keys for dashboard-managed settings and Google Drive tokens. Keep it private and stable. |
 
-Use a unique random API key, a strong unique dashboard password, and a separate random session secret. Do not use `admin` as a public dashboard password. Never publish real credentials in source code, documentation, screenshots, or Git history.
+Use a unique random API key and a separate random session secret. The initial dashboard password is `admin` when `DASHBOARD_PASSWORD` is not set. The first successful login is restricted to the password-change screen; all other dashboard API access remains blocked until a new password is saved. Change it immediately. Because the default is public knowledge, anyone who reaches the dashboard first could claim the initial account. For a public deployment, set a private `DASHBOARD_PASSWORD` Worker secret before exposing the site. Never publish real credentials in source code, screenshots, or Git history.
 
 The credentials previously shared in a chat should be treated as exposed. Generate fresh values before using this deployment.
 
