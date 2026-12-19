@@ -515,12 +515,14 @@ export default function Home() {
 
   async function deleteCollection(collectionId: string, name: string) {
     if (name.toLowerCase() === "unsorted") return;
-    if (!window.confirm("Delete collection " + name + "? Its documents will be moved to Unsorted, not deleted.")) return;
+    const documentCount = documents.filter((doc) => doc.collection === name).length;
+    const warning = "Permanently delete collection “" + name + "” and all " + documentCount + " document(s) inside it, including their indexed passages and stored images? The collection will be deleted after its contents. This cannot be undone.";
+    if (!window.confirm(warning)) return;
     setProcessingId("collection:" + collectionId); setMessage("");
     try {
       const response = await fetch("/api/collections/" + encodeURIComponent(collectionId), { method: "DELETE" });
-      const result = await readJson<{ documents_moved_to_unsorted?: number }>(response);
-      setMessage("Deleted collection " + name + ". Moved " + (result.documents_moved_to_unsorted || 0) + " document(s) to Unsorted.");
+      const result = await readJson<{ documents_deleted?: number; collection_deleted?: boolean }>(response);
+      setMessage("Deleted collection " + name + " and permanently deleted " + (result.documents_deleted || 0) + " document(s) with their indexed content.");
       if (collection === name) setCollection("Unsorted");
       await Promise.all([loadCollections(), loadDocuments()]);
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not delete collection."); }
