@@ -598,7 +598,7 @@ export default function Home() {
           <button disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
         </form>
         {message && <p className="notice">{message}</p>}
-        <p className="small muted">Set DASHBOARD_PASSWORD as a Cloudflare Worker secret.</p>
+        <p className="small muted">Initial password: admin (unless overridden by the DASHBOARD_PASSWORD Worker secret). You will be required to change it after signing in.</p>
       </section>
     </main>
   );
