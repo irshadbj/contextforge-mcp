@@ -294,6 +294,7 @@ async function extractOcrText(sections:Section[]):Promise<OcrResult> {
 }
 export default function Home() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
+  const [mustChangePassword, setMustChangePassword] = useState(false);
   const [activeView, setActiveView] = useState<"library" | "presentations" | "settings">("library");
   const [maxUploadMb, setMaxUploadMb] = useState(50);
   const [password, setPassword] = useState("");
@@ -336,9 +337,11 @@ export default function Home() {
   }, [authenticated, activeView]);
 
   useEffect(() => {
-    fetch("/api/session").then((response) => readJson<{ authenticated: boolean }>(response)).then(async (data) => {
+    fetch("/api/session").then((response) => readJson<{ authenticated: boolean; must_change_password?: boolean }>(response)).then(async (data) => {
       setAuthenticated(Boolean(data.authenticated));
-      if (data.authenticated) {
+      setMustChangePassword(Boolean(data.must_change_password));
+      if (data.authenticated && data.must_change_password) setActiveView("settings");
+      if (data.authenticated && !data.must_change_password) {
         try { await Promise.all([loadDocuments(), loadCollections()]); }
         catch (error) { setMessage(error instanceof Error ? error.message : "Could not load documents."); }
       }
@@ -349,8 +352,10 @@ export default function Home() {
     event.preventDefault(); setBusy(true); setMessage("");
     try {
       const response = await fetch("/api/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password }) });
-      await readJson<{ authenticated?: boolean }>(response);
-      setAuthenticated(true); setPassword(""); await Promise.all([loadDocuments(), loadCollections()]);
+      const result = await readJson<{ authenticated?: boolean; must_change_password?: boolean }>(response);
+      setAuthenticated(true); setPassword(""); setMustChangePassword(Boolean(result.must_change_password));
+      if (result.must_change_password) setActiveView("settings");
+      else await Promise.all([loadDocuments(), loadCollections()]);
     } catch (error) { setMessage(error instanceof Error ? error.message : "Login failed."); }
     finally { setBusy(false); }
   }
@@ -598,7 +603,7 @@ export default function Home() {
     </main>
   );
 
-  if (activeView === "settings") return <SettingsPanel onLibrary={() => setActiveView("library")} onPresentations={() => setActiveView("presentations")} onLogout={logout} />;
+  if (activeView === "settings") return <SettingsPanel onLibrary={() => { if (!mustChangePassword) setActiveView("library"); }} onPresentations={() => { if (!mustChangePassword) setActiveView("presentations"); }} onLogout={logout} forcePasswordChange={mustChangePassword} />;
 
   if (activeView === "presentations") return (
     <main className="shell">
