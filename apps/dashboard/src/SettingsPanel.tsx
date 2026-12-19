@@ -79,6 +79,7 @@ export default function SettingsPanel({ onLibrary, onPresentations, onLogout }: 
       setCurrentPassword(""); setNewPassword(""); setConfirmPassword("");
       setMessage("Dashboard password changed. Other active sessions have been invalidated.");
       await loadSettings();
+      if (forcePasswordChange) window.location.assign("/");
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not change the password."); }
     finally { setBusy(false); }
   }
@@ -89,16 +90,16 @@ export default function SettingsPanel({ onLibrary, onPresentations, onLogout }: 
       <header className="topbar">
         <a className="brandLink" href="/" aria-label="ContextForge home"><span className="brandMark">CF</span><span className="brandText">ContextForge</span></a>
         <div className="toolbar">
-          <button className="secondary presentationNavButton" onClick={onLibrary}>Study library</button>
-          <button className="secondary presentationNavButton" onClick={onPresentations}>Presentations</button>
+          {!forcePasswordChange && <><button className="secondary presentationNavButton" onClick={onLibrary}>Study library</button>
+          <button className="secondary presentationNavButton" onClick={onPresentations}>Presentations</button></>}
         </div>
-        <button className="logoutButton" onClick={onLogout}><span aria-hidden="true">↗</span> Sign out</button>
+        {!forcePasswordChange && <button className="logoutButton" onClick={onLogout}><span aria-hidden="true">↗</span> Sign out</button>}
       </header>
-      <div className="settingsHeading"><div><p className="eyebrow">WORKER CONFIGURATION</p><h1>Settings</h1><p className="muted">Manage application options, dashboard security and Google Drive integration.</p></div></div>
+      <div className="settingsHeading"><div><p className="eyebrow">{forcePasswordChange ? "SECURITY SETUP REQUIRED" : "WORKER CONFIGURATION"}</p><h1>{forcePasswordChange ? "Change your default password" : "Settings"}</h1><p className="muted">{forcePasswordChange ? "For security, you must replace the initial admin password before accessing your study library." : "Manage application options, dashboard security and Google Drive integration."}</p></div></div>
       {error && <p className="notice settingsError">{error}</p>}
       {message && <p className="notice" role="status">{message}</p>}
       {!settings ? <section className="panel">Loading settings…</section> : <>
-        <section className="panel settingsPanel">
+        {!forcePasswordChange && <section className="panel settingsPanel">
           <div className="sectionHead"><div><h2>Application configuration</h2><p className="small muted">These values are stored encrypted in D1 and applied by the Worker.</p></div></div>
           <form className="settingsGrid" onSubmit={saveSettings}>
             <label>Application name<input value={appName} onChange={(event) => setAppName(event.target.value)} maxLength={80} required /></label>
@@ -107,7 +108,7 @@ export default function SettingsPanel({ onLibrary, onPresentations, onLogout }: 
             <p className="settingsHint settingsWide">Admin API key: {status(settings.admin_api_key_configured)}. A newly saved key replaces the existing Worker key for MCP bearer authentication. The key is never returned to this page.</p>
             <button disabled={busy}>{busy ? "Saving…" : "Save application settings"}</button>
           </form>
-        </section>
+        </section>}
 
         <section className="panel settingsPanel">
           <div className="sectionHead"><div><h2>Dashboard password</h2><p className="small muted">Change the password without editing Cloudflare settings. The new password is stored as a salted PBKDF2 hash encrypted in D1.</p></div>{status(settings.dashboard_password_configured)}</div>
@@ -120,7 +121,7 @@ export default function SettingsPanel({ onLibrary, onPresentations, onLogout }: 
           </form>
         </section>
 
-        <section className="panel settingsPanel">
+        {!forcePasswordChange && <section className="panel settingsPanel">
           <div className="sectionHead"><div><h2>Google Drive integration</h2><p className="small muted">Enter Google Cloud OAuth and Picker credentials. Values are encrypted in D1 using a key derived from SESSION_SECRET.</p></div>{status(settings.google_drive_configured)}</div>
           <div className="settingsChecklist">
             <span>OAuth Client ID {status(settings.google_drive.client_id)}</span>
@@ -136,12 +137,12 @@ export default function SettingsPanel({ onLibrary, onPresentations, onLogout }: 
             <div className="settingsWide settingsActions"><button disabled={busy}>{busy ? "Saving…" : "Save Google Drive credentials"}</button><button type="button" className="dangerButton" disabled={busy || !settings.google_drive_configured} onClick={clearGoogleSettings}>Clear Google Drive credentials</button></div>
           </form>
           <p className="settingsHint">After saving, add this exact redirect URI to your Google OAuth client: <code>{typeof window !== "undefined" ? window.location.origin : ""}/drive/callback</code>. Enable Google Drive API and Google Picker API in the same Google Cloud project. Connect your Google account from the Study library.</p>
-        </section>
+        </section>}
 
-        <section className="panel settingsPanel">
+        {!forcePasswordChange && <section className="panel settingsPanel">
           <div className="sectionHead"><div><h2>Worker master secret</h2><p className="small muted">SESSION_SECRET remains a Cloudflare Worker secret and is never stored in D1 or exposed in the dashboard.</p></div>{status(settings.session_secret_configured)}</div>
           <p className="settingsHint">This secret signs dashboard sessions and derives the encryption key for saved settings and Google Drive tokens. If you rotate it manually in Cloudflare, previously encrypted settings and saved Drive tokens will no longer be decryptable.</p>
-        </section>
+        </section>}
       </>}
       <footer className="footer"><span>ContextForge · Configuration values are not returned in plaintext.</span><a href="/mcp" target="_blank" rel="noreferrer">MCP endpoint ↗</a></footer>
     </main>
