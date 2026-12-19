@@ -9,7 +9,7 @@ type Settings = {
   google_drive: { client_id: boolean; client_secret: boolean; api_key: boolean; project_number: boolean };
   google_drive_configured: boolean;
 };
-type Props = { onLibrary: () => void; onPresentations: () => void; onLogout: () => void; forcePasswordChange?: boolean };
+type Props = { onLibrary: () => void; onPresentations: () => void; onLogout: () => void; forcePasswordChange?: boolean; suggestDefaultPassword?: boolean };
 async function requestJson<T>(response: Response): Promise<T> {
   const data = await response.json().catch(() => ({})) as any;
   if (!response.ok) {
@@ -18,7 +18,7 @@ async function requestJson<T>(response: Response): Promise<T> {
   }
   return data as T;
 }
-export default function SettingsPanel({ onLibrary, onPresentations, onLogout, forcePasswordChange = false }: Props) {
+export default function SettingsPanel({ onLibrary, onPresentations, onLogout, forcePasswordChange = false, suggestDefaultPassword = false }: Props) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [appName, setAppName] = useState("ContextForge MCP");
   const [maxUploadMb, setMaxUploadMb] = useState("50");
@@ -79,7 +79,7 @@ export default function SettingsPanel({ onLibrary, onPresentations, onLogout, fo
       setCurrentPassword(""); setNewPassword(""); setConfirmPassword("");
       setMessage("Dashboard password changed. Other active sessions have been invalidated.");
       await loadSettings();
-      if (forcePasswordChange) window.location.assign("/");
+      
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not change the password."); }
     finally { setBusy(false); }
   }
@@ -96,6 +96,7 @@ export default function SettingsPanel({ onLibrary, onPresentations, onLogout, fo
         {!forcePasswordChange && <button className="logoutButton" onClick={onLogout}><span aria-hidden="true">↗</span> Sign out</button>}
       </header>
       <div className="settingsHeading"><div><p className="eyebrow">{forcePasswordChange ? "SECURITY SETUP REQUIRED" : "WORKER CONFIGURATION"}</p><h1>{forcePasswordChange ? "Change your default password" : "Settings"}</h1><p className="muted">{forcePasswordChange ? "For security, you must replace the initial admin password before accessing your study library." : "Manage application options, dashboard security and Google Drive integration."}</p></div></div>
+      {suggestDefaultPassword && <p className="notice" role="status">Security recommendation: the dashboard is using the default password <strong>admin</strong>. Change it here to protect your study library.</p>}
       {error && <p className="notice settingsError">{error}</p>}
       {message && <p className="notice" role="status">{message}</p>}
       {!settings ? <section className="panel">Loading settings…</section> : <>
@@ -114,9 +115,9 @@ export default function SettingsPanel({ onLibrary, onPresentations, onLogout, fo
           <div className="sectionHead"><div><h2>Dashboard password</h2><p className="small muted">Change the password without editing Cloudflare settings. The new password is stored as a salted PBKDF2 hash encrypted in D1.</p></div>{status(settings.dashboard_password_configured)}</div>
           <form className="settingsGrid" onSubmit={changePassword}>
             <label>Current password<input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required /></label>
-            <label>New password<input type="password" autoComplete="new-password" minLength={12} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required /></label>
-            <label>Confirm new password<input type="password" autoComplete="new-password" minLength={12} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} required /></label>
-            <p className="settingsHint">Use at least 12 characters. Changing the password signs out other active dashboard sessions.</p>
+            <label>New password<input type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required /></label>
+            <label>Confirm new password<input type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} required /></label>
+            <p className="settingsHint">Choose a password that is difficult to guess. Changing it signs out other active dashboard sessions.</p>
             <button disabled={busy}>{busy ? "Updating…" : "Change dashboard password"}</button>
           </form>
         </section>
