@@ -34,8 +34,7 @@ The Worker name in the Cloudflare dashboard must be `contextforge`, matching the
 6. Configure the build settings exactly as shown below.
 
 | Setting | Value |
-|---|---|
-| Worker name | `contextforge` |
+| Worker name | `contextforge-mcp` |
 | Root directory | `.` (repository root) |
 | Production branch | `main` |
 | Build command | Leave empty |
@@ -45,7 +44,6 @@ The Worker name in the Cloudflare dashboard must be `contextforge`, matching the
 In the same Workers Builds settings, add this **build variable** under **Build variables and secrets**:
 
 | Name | Value |
-|---|---|
 | `D1_DATABASE_ID` | The database ID copied from your `contextforge-db` D1 database |
 
 This is a build-time configuration value, not a Worker runtime secret. It is available to the deployment script only while the build runs. Do not put it in the public repository.
@@ -57,7 +55,7 @@ This is a build-time configuration value, not a Worker runtime secret. It is ava
 
 Workers Builds installs the project's dependencies and runs the configured deployment command. The root deployment script injects the D1 ID from the build variable, builds the dashboard, and then invokes the Wrangler version declared in the Worker workspace.
 
-## 3. Apply all D1 migrations in order, including `0004_google_drive.sql`
+## 3. Apply all D1 migrations in numerical order
 
 Before using the application, create its database tables.
 
@@ -74,32 +72,23 @@ Apply every migration in numerical order. Do not skip a migration or execute a l
 
 After the first successful deployment:
 
-1. Open **Workers & Pages → contextforge**.
+1. Open **Workers & Pages → contextforge-mcp**.
 2. Select **Settings → Variables and Secrets**.
-3. Add each of the following as a **Secret**, not a plain-text variable.
+3. Add the following as Cloudflare **Secrets**:
 
 | Secret name | Purpose |
 |---|---|
-| `ADMIN_API_KEY` | Bearer token used by MCP clients. |
-| `DASHBOARD_PASSWORD` | Password used to sign in to the dashboard. |
-| `SESSION_SECRET` | Secret used to sign dashboard login sessions. |
-| `GOOGLE_CLIENT_ID` | Google OAuth web client ID (optional until Drive is enabled). |
-| `GOOGLE_CLIENT_SECRET` | Google OAuth web client secret. |
-| `GOOGLE_API_KEY` | Google Picker API key restricted to your deployment origin. |
-| `GOOGLE_TOKEN_ENCRYPTION_KEY` | Base64-encoded 32-byte key used to encrypt Google tokens in D1. |
+| `ADMIN_API_KEY` | Initial MCP bearer token. You can replace it later from Dashboard → Settings. |
+| `DASHBOARD_PASSWORD` | Initial dashboard password. You can change it later from Dashboard → Settings. |
+| `SESSION_SECRET` | Signs dashboard sessions and derives encryption keys for dashboard-managed settings and Google Drive OAuth tokens. Keep it private and stable. |
 
-Also add this non-secret Worker variable under **Settings → Variables and Secrets**:
-
-| Variable name | Value |
-|---|---|
-| `GOOGLE_CLOUD_PROJECT_NUMBER` | Numeric project number from Google Cloud Console → Project info. |
+Google Drive OAuth and Picker credentials are configured from **Dashboard → Settings → Google Drive integration** after sign-in. Do not put those values in the public repository. No separate `GOOGLE_TOKEN_ENCRYPTION_KEY` is required; it is derived from `SESSION_SECRET`.
 
 ### Initial setup values and security warning
 
 For a first-time local/test deployment, use the following guidance:
 
 | Secret | Initial value guidance |
-|---|---|
 | `ADMIN_API_KEY` | Generate a unique random value for this deployment. There is no shared or safe built-in default. |
 | `DASHBOARD_PASSWORD` | Set a strong, unique password. Do not use `admin` for a public dashboard; change the password from Dashboard → Settings after initial sign-in if you used a temporary value. |
 | `SESSION_SECRET` | Generate a separate unique random value for this deployment. There is no shared or safe built-in default. |
@@ -159,7 +148,6 @@ Available MCP tools:
 ## 8. Verify the deployment
 
 | Address | Expected result |
-|---|---|
 | `https://YOUR-WORKER.workers.dev/` | ContextForge dashboard |
 | `https://YOUR-WORKER.workers.dev/health` | JSON status response |
 | `https://YOUR-WORKER.workers.dev/mcp` | Unauthorized response without a Bearer token, with an OAuth protected-resource discovery challenge |
@@ -170,7 +158,7 @@ Upload a small text-based PDF or presentation. Wait for its status to become `in
 
 ## 9. Automatic updates
 
-After Workers Builds is connected, pushes to `main` trigger the configured production build and deployment. Check the build log in **Workers & Pages → contextforge → Builds** if a deployment fails.
+After Workers Builds is connected, pushes to `main` trigger the configured production build and deployment. Check the build log in **Workers & Pages → contextforge-mcp → Builds** if a deployment fails.
 
 Do not commit database IDs, API keys, passwords, session secrets, `.dev.vars`, or other private deployment configuration to the public repository.
 
