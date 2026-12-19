@@ -598,6 +598,7 @@ export default function Home() {
       <header className="topbar">
         <a className="brandLink" href="/" aria-label="ContextForge home"><span className="brandMark">CF</span><span className="brandText">ContextForge</span></a>
         <button className="secondary presentationNavButton" onClick={() => setActiveView("library")}>Study library</button>
+        <button className="secondary presentationNavButton" onClick={() => setActiveView("settings")}>Settings</button>
         <button className="logoutButton" onClick={logout}><span aria-hidden="true">↗</span> Sign out</button>
       </header>
       <PresentationLibrary />
@@ -610,6 +611,7 @@ export default function Home() {
       <header className="topbar">
         <a className="brandLink" href="/" aria-label="ContextForge home"><span className="brandMark">CF</span><span className="brandText">ContextForge</span></a>
         <button className="secondary presentationNavButton" onClick={() => setActiveView("presentations")}>Presentations</button>
+        <button className="secondary presentationNavButton" onClick={() => setActiveView("settings")}>Settings</button>
         <button className="logoutButton" onClick={logout}><span aria-hidden="true">↗</span> Sign out</button>
       </header>
       <GoogleDrivePanel onFile={(selected) => { setFiles((current) => [...current, selected]); setMessage("Added " + selected.name + " to the upload queue."); }} busy={busy} />
