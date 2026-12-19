@@ -376,7 +376,7 @@ export default function Home() {
       const ocrWarning = ocrResult.failed || ocrResult.skipped ? " OCR: " + ocrResult.processed + " image(s) processed, " + ocrResult.failed + " failed, " + ocrResult.skipped + " skipped." : (ocrResult.processed ? " OCR: " + ocrResult.processed + " image(s) processed." : "");
       logUpload("OCR completed for " + file.name + ": " + ocrResult.processed + " processed, " + ocrResult.failed + " failed, " + ocrResult.skipped + " skipped; " + ocrResult.characters + " OCR characters.");
       logUpload("Compression summary for " + file.name + ": " + extractedImages + " images, " + formatBytes(imageBytes) + " combined image payload, " + formatBytes(total) + " extracted text/OCR characters.");
-      if (!sections.length || total > 1_000_000) throw new Error("No usable content was found, or extracted text exceeds the 1,000,000-character indexing limit.");
+      if (!sections.length || total > 500_000) throw new Error("No usable content was found, or extracted text exceeds the 500,000-character indexing limit.");
       if (imageBytes > 4_500_000) throw new Error("Embedded images still exceed the 4.5 MB per-document image budget after advanced compression. Remove decorative images or split the document.");
       stage = "Saving document details to D1";
       setMessage("Saving " + file.name + " (" + formatBytes(file.size) + "); the original file stays on your device…");
@@ -631,7 +631,7 @@ export default function Home() {
           <select aria-label="Collection" value={collection} onChange={(event) => setCollection(event.target.value)}>{collections.map((item) => <option key={item.id} value={item.name}>{item.name}</option>)}</select>
           <button disabled={busy || !files.length || !collections.length}>{busy ? "Processing…" : "Extract and index " + (files.length ? files.length + " file(s)" : "")}</button>
         </form>
-        <p className="small muted">Maximum local file size: {maxUploadMb} MB; extracted text/OCR limit: 1,000,000 characters; compressed images: up to 4.5 MB per document. The original file stays in your browser. Images are resized and adaptively JPEG-compressed before indexing. English OCR processes up to 60 images per file.</p>
+        <p className="small muted">Maximum local file size: {maxUploadMb} MB; extracted text/OCR limit: 500,000 characters; compressed images: up to 4.5 MB per document. The original file stays in your browser. Images are resized and adaptively JPEG-compressed before indexing. English OCR processes up to 60 images per file.</p>
         <label className="small uploadOption"><input type="checkbox" checked={skipBackgroundImages} onChange={(event) => setSkipBackgroundImages(event.target.checked)} /> Skip PowerPoint slide-background images (usually decorative). Disable this to preserve all background images.</label>
       </section>
       {message && <section className="notice" aria-live="polite"><strong>Upload &amp; indexing status</strong><p>{message}</p></section>}
