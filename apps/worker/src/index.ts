@@ -502,11 +502,11 @@ async function upload(request:Request,env:Env,requestId:string) {
   return json({document,message:"Document details saved. The original file stayed in your browser; only extracted text will be sent to ContextForge."},201);
 }
 async function api(request:Request,env:Env,path:string,requestId:string) {
-  if(path==="/api/session"&&request.method==="GET") { const authenticated=await session(request,env); return json({authenticated,must_change_password:authenticated&&!(await getSetting(env,"dashboard_password_hash"))}); }
+  if(path==="/api/session"&&request.method==="GET") { const authenticated=await session(request,env); const saved=await getSetting(env,"dashboard_password_hash"); return json({authenticated,password_is_default:!saved&&(env.DASHBOARD_PASSWORD||"admin")==="admin"}); }
   if(path==="/api/session"&&request.method==="POST") {
     const body=await request.json().catch(()=>null) as {password?:string}|null;
     if(!body||typeof body.password!=="string"||!await verifyPassword(env,body.password)) return errorResponse("The password is incorrect or dashboard authentication is not configured.",401,requestId,"LOGIN_FAILED","Verify the dashboard password or reset the Worker secret.");
-    return new Response(JSON.stringify({authenticated:true,must_change_password:!(await getSetting(env,"dashboard_password_hash"))}),{headers:{"content-type":"application/json","cache-control":"no-store","set-cookie":await makeSession(env)}});
+    const saved=await getSetting(env,"dashboard_password_hash"); return new Response(JSON.stringify({authenticated:true,password_is_default:!saved&&(env.DASHBOARD_PASSWORD||"admin")==="admin"}),{headers:{"content-type":"application/json","cache-control":"no-store","set-cookie":await makeSession(env)}});
   }
   if(path==="/api/session"&&request.method==="DELETE") return new Response(JSON.stringify({authenticated:false}),{headers:{"content-type":"application/json","set-cookie":sessionCookie("",0)}});
   if(!await session(request,env)) return errorResponse("Your session has expired or is not valid.",401,requestId,"AUTHENTICATION_REQUIRED","Sign in again, then repeat the operation.");
@@ -533,9 +533,13 @@ async function api(request:Request,env:Env,path:string,requestId:string) {
     const body=await request.json().catch(()=>null) as {current_password?:string;new_password?:string}|null;
     if(!body||typeof body.current_password!=="string"||typeof body.new_password!=="string") return errorResponse("Current and new passwords are required.",400,requestId,"PASSWORD_FIELDS_REQUIRED");
     if(!await verifyPassword(env,body.current_password)) return errorResponse("Current password is incorrect.",401,requestId,"CURRENT_PASSWORD_INVALID");
-    if(body.new_password.length<12||body.new_password.length>256) return errorResponse("New password must be 12–256 characters.",400,requestId,"WEAK_PASSWORD","Use a unique password with at least 12 characters.");
-    await putSetting(env,"dashboard_password_hash",await hashPassword(body.new_password));
-    await putSetting(env,"auth_version",String(Number(await authVersion(env))+1));
+    if(body.new_password.length===0) return errorResponse("New password cannot be empty.",400,requestId,"EMPTY_NEW_PASSWORD","Enter a new password.");
+    const passwordHash=await encryptSetting(env,await hashPassword(body.new_password));
+    const nextVersion=await encryptSetting(env,String(Number(await authVersion(env))+1));
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO app_settings(setting_key,value_cipher) VALUES(?,?) ON CONFLICT(setting_key) DO UPDATE SET value_cipher=excluded.value_cipher,updated_at=datetime('now')").bind("dashboard_password_hash",passwordHash),
+      env.DB.prepare("INSERT INTO app_settings(setting_key,value_cipher) VALUES(?,?) ON CONFLICT(setting_key) DO UPDATE SET value_cipher=excluded.value_cipher,updated_at=datetime('now')").bind("auth_version",nextVersion)
+    ]);
     return new Response(JSON.stringify({changed:true,authenticated:true}),{headers:{"content-type":"application/json","cache-control":"no-store","set-cookie":await makeSession(env)}});
   }
   if(path.startsWith("/api/drive/")) return handleDriveApi(request,env,path);
