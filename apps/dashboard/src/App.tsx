@@ -295,6 +295,7 @@ async function extractOcrText(sections:Section[]):Promise<OcrResult> {
 export default function Home() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
   const [activeView, setActiveView] = useState<"library" | "presentations" | "settings">("library");
+  const [maxUploadMb, setMaxUploadMb] = useState(50);
   const [password, setPassword] = useState("");
   const [documents, setDocuments] = useState<DocumentRow[]>([]);
   const [collections, setCollections] = useState<CollectionRow[]>([]);
@@ -329,6 +330,12 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
+    if (authenticated && activeView === "library") {
+      fetch("/api/settings", { cache: "no-store" }).then((response) => readJson<{ max_upload_mb?: number }>(response)).then((data) => { if (Number.isFinite(data.max_upload_mb) && Number(data.max_upload_mb) >= 1) setMaxUploadMb(Number(data.max_upload_mb)); }).catch(() => undefined);
+    }
+  }, [authenticated, activeView]);
+
+  useEffect(() => {
     fetch("/api/session").then((response) => readJson<{ authenticated: boolean }>(response)).then(async (data) => {
       setAuthenticated(Boolean(data.authenticated));
       if (data.authenticated) {
@@ -351,7 +358,7 @@ export default function Home() {
   function logUpload(entry: string) { setUploadLogs((current) => [...current, new Date().toLocaleTimeString() + " · " + entry].slice(-250)); }
 
   async function uploadOne(file: File, conflicts: DuplicateConflict[]): Promise<string> {
-    if (file.size > 50 * 1024 * 1024) throw new Error("Maximum upload size is 50 MB.");
+    if (file.size > maxUploadMb * 1024 * 1024) throw new Error("Maximum upload size is " + maxUploadMb + " MB.");
     const driveFileId=(file as File & {driveFileId?:string}).driveFileId;
     let stage = "Local file extraction";
     try {
@@ -624,7 +631,7 @@ export default function Home() {
           <select aria-label="Collection" value={collection} onChange={(event) => setCollection(event.target.value)}>{collections.map((item) => <option key={item.id} value={item.name}>{item.name}</option>)}</select>
           <button disabled={busy || !files.length || !collections.length}>{busy ? "Processing…" : "Extract and index " + (files.length ? files.length + " file(s)" : "")}</button>
         </form>
-        <p className="small muted">Maximum local file size: 50 MB; extracted text/OCR limit: 1,000,000 characters; compressed images: up to 4.5 MB per document. The original file stays in your browser. Images are resized and adaptively JPEG-compressed before indexing. English OCR processes up to 60 images per file.</p>
+        <p className="small muted">Maximum local file size: {maxUploadMb} MB; extracted text/OCR limit: 1,000,000 characters; compressed images: up to 4.5 MB per document. The original file stays in your browser. Images are resized and adaptively JPEG-compressed before indexing. English OCR processes up to 60 images per file.</p>
         <label className="small uploadOption"><input type="checkbox" checked={skipBackgroundImages} onChange={(event) => setSkipBackgroundImages(event.target.checked)} /> Skip PowerPoint slide-background images (usually decorative). Disable this to preserve all background images.</label>
       </section>
       {message && <section className="notice" aria-live="polite"><strong>Upload &amp; indexing status</strong><p>{message}</p></section>}
