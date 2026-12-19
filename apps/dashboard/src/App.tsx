@@ -7,6 +7,7 @@ import * as XLSX from "xlsx";
 import { createWorker } from "tesseract.js";
 import GoogleDrivePanel from "./GoogleDrivePanel";
 import PresentationLibrary from "./PresentationLibrary";
+import SettingsPanel from "./SettingsPanel";
 
 (pdfjsLib as typeof pdfjsLib & { GlobalWorkerOptions: { workerSrc: string } }).GlobalWorkerOptions.workerSrc = pdfWorker;
 
@@ -293,7 +294,7 @@ async function extractOcrText(sections:Section[]):Promise<OcrResult> {
 }
 export default function Home() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
-  const [activeView, setActiveView] = useState<"library" | "presentations">("library");
+  const [activeView, setActiveView] = useState<"library" | "presentations" | "settings">("library");
   const [password, setPassword] = useState("");
   const [documents, setDocuments] = useState<DocumentRow[]>([]);
   const [collections, setCollections] = useState<CollectionRow[]>([]);
@@ -589,6 +590,8 @@ export default function Home() {
       </section>
     </main>
   );
+
+  if (activeView === "settings") return <SettingsPanel onLibrary={() => setActiveView("library")} onPresentations={() => setActiveView("presentations")} onLogout={logout} />;
 
   if (activeView === "presentations") return (
     <main className="shell">
