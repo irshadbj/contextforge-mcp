@@ -244,10 +244,16 @@ async function deleteCollection(env:Env,id:string) {
   const row=await env.DB.prepare("SELECT id,name FROM collections WHERE id=?").bind(id).first<{id:string;name:string}>();
   if(!row) throw new Error("Collection not found.");
   if(row.name.toLowerCase()==="unsorted") throw new Error("The Unsorted collection is protected and cannot be deleted.");
-  await env.DB.prepare("INSERT OR IGNORE INTO collections(id,name,description) VALUES('unsorted','Unsorted','Materials moved from deleted collections')").run();
-  const moved=await env.DB.prepare("UPDATE documents SET collection='Unsorted',collection_id='unsorted',updated_at=datetime('now') WHERE collection=?").bind(row.name).run();
-  await env.DB.prepare("DELETE FROM collections WHERE id=?").bind(id).run();
-  return {deleted:true,collection_id:id,name:row.name,documents_moved_to_unsorted:moved.meta.changes||0};
+  const count=await env.DB.prepare("SELECT COUNT(*) AS count FROM documents WHERE collection_id=? OR collection=?").bind(id,row.name).first<{count:number}>();
+  const documentsDeleted=count?.count||0;
+  // Remove search-index entries first, then the documents (including their saved text and image data), and finally the collection itself.
+  // D1 batch executes these statements transactionally.
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM knowledge_chunks_fts WHERE document_id IN (SELECT id FROM documents WHERE collection_id=? OR collection=?)").bind(id,row.name),
+    env.DB.prepare("DELETE FROM documents WHERE collection_id=? OR collection=?").bind(id,row.name),
+    env.DB.prepare("DELETE FROM collections WHERE id=?").bind(id)
+  ]);
+  return {deleted:true,collection_deleted:true,collection_id:id,name:row.name,documents_deleted:documentsDeleted,content_deleted:true};
 }
 type StoredDocument = { id:string; title:string; file_name:string; mime_type:string; file_size_bytes:number; status:string; collection:string; description?:string|null; checksum?:string|null; error_message?:string|null; created_at:string; active_job_id?:string|null; extracted_text?:string|null };
 function parseSections(value:unknown):Section[] {
@@ -389,7 +395,7 @@ function createMcpServer(env:Env,writable=false) {
   server.registerTool("delete_document",{description:"Permanently delete a study document and its indexed passages.",inputSchema:z.object({document_id:z.string().uuid()})},async({document_id})=>{
     const result=await deleteDocument(env,document_id);return {content:[{type:"text",text:JSON.stringify(result)}]};
   });
-  server.registerTool("delete_collection",{description:"Delete a collection after moving its documents to the Unsorted collection. The Unsorted collection cannot be deleted.",inputSchema:z.object({collection_id:z.string().min(1)})},async({collection_id})=>{
+  server.registerTool("delete_collection",{description:"Permanently delete a collection and all documents inside it, including their indexed passages and stored extracted content. Deletes document search-index entries and documents first, then deletes the collection. The Unsorted collection cannot be deleted.",inputSchema:z.object({collection_id:z.string().min(1)})},async({collection_id})=>{
     const result=await deleteCollection(env,collection_id);return {content:[{type:"text",text:JSON.stringify(result)}]};
   });
   server.registerTool("process_document",{description:"Re-index a document from its previously extracted text. Documents uploaded before browser-based indexing may need to be uploaded again.",inputSchema:z.object({document_id:z.string().uuid()})},async({document_id})=>{
