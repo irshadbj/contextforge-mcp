@@ -66,9 +66,9 @@ Before using the application, create its database tables.
 3. Open `apps/worker/migrations/0001_initial.sql` in the GitHub repository, copy the complete SQL contents into the D1 Console, and execute it.
 4. Repeat with `apps/worker/migrations/0002_oauth.sql` to create the OAuth client, authorization-code, and token tables.
 5. Run `apps/worker/migrations/0003_checksums.sql` to add unique SHA-256 document checksums and persist OAuth permission scopes.
-6. Run `apps/worker/migrations/0004_google_drive.sql` to create the optional Google Drive connection, selected-source, and sync-state tables.\n7. Confirm that the library tables, the `documents.checksum` column, the `scope` columns on `oauth_codes` and `oauth_tokens`, and the Google Drive tables exist.
+6. Run `apps/worker/migrations/0004_google_drive.sql` to create the optional Google Drive connection, selected-source, and sync-state tables.\n7. Run `apps/worker/migrations/0005_presentations.sql` to create the presentation library tables.\n8. Run `apps/worker/migrations/0006_dashboard_settings.sql` to create encrypted dashboard-managed settings storage.\n9. Confirm that all library, OAuth, Google Drive, presentation, and `app_settings` tables exist.
 
-Apply every migration in numerical order. Do not skip a migration or execute `0003_checksums.sql` before `0001_initial.sql` and `0002_oauth.sql`.
+Apply every migration in numerical order. Do not skip a migration or execute a later migration before its prerequisites.
 
 ## 4. Add the Worker secrets
 
@@ -101,7 +101,7 @@ For a first-time local/test deployment, use the following guidance:
 | Secret | Initial value guidance |
 |---|---|
 | `ADMIN_API_KEY` | Generate a unique random value for this deployment. There is no shared or safe built-in default. |
-| `DASHBOARD_PASSWORD` | The temporary example password is `admin`. It is weak and must be changed immediately to a strong, unique password before exposing the dashboard publicly. |
+| `DASHBOARD_PASSWORD` | Set a strong, unique password. Do not use `admin` for a public dashboard; change the password from Dashboard → Settings after initial sign-in if you used a temporary value. |
 | `SESSION_SECRET` | Generate a separate unique random value for this deployment. There is no shared or safe built-in default. |
 
 Do not publish real API keys or session secrets in this guide, README, source code, screenshots, or Git history. The values supplied in setup discussions are credentials, not application defaults; if they have been shared in chat or another potentially accessible place, replace them with newly generated values before relying on the deployment.
@@ -110,7 +110,7 @@ Generate different values for `ADMIN_API_KEY` and `SESSION_SECRET`; do not reuse
 
 These are **runtime Worker secrets**. They belong under the Worker’s **Variables and Secrets** settings, not under Workers Builds' build-time variables.
 
-## 5. Open and sign in to the dashboard
+## 5. Open and sign in to the dashboard\n\nAfter sign-in, use **Settings** to change the dashboard password, update the MCP admin API key, set the application name and upload limit, and configure Google Drive. The dashboard password is stored as a salted hash; other dashboard-managed secrets are encrypted in D1. `SESSION_SECRET` remains a Cloudflare Worker secret and must not be rotated after saving encrypted settings unless you are prepared to reconfigure them.
 
 1. Open the `workers.dev` URL shown by Cloudflare.
 2. Sign in using the value you set for `DASHBOARD_PASSWORD`.
@@ -118,12 +118,12 @@ These are **runtime Worker secrets**. They belong under the Worker’s **Variabl
 4. Choose a collection and select **Extract and index**.
 5. Keep the browser tab open until extraction and indexing finish.
 
-The browser extracts text and compresses supported images locally, then sends extracted passages, compressed image data, document details, and page/slide metadata to the Worker. The original file remains on the user's device. Keep a separate backup of every original file; ContextForge cannot restore or download original files.
+The browser extracts text, runs supported OCR, and compresses supported images locally, then sends extracted passages, OCR text, compressed image data, document details, and page/slide metadata to the Worker. The original file remains on the user's device. Keep a separate backup of every original file; ContextForge cannot restore or download original files.
 
 Current limits:
-- Original file size: 25 MB.
-- Extracted text: 500,000 characters per document.
-- Scanned PDFs and standalone images are not searchable by image contents because OCR is not included. PDF pages, PPTX/DOCX embedded images, and standalone image files can still be stored as compressed visual previews.
+- Original file size: 50 MB by default (adjustable up to 100 MB in Dashboard → Settings).
+- Extracted text and OCR: up to 1,000,000 characters per document.
+- Browser-based English OCR processes supported embedded images (up to 60 images per file); standalone images and scanned PDFs may require suitable image extraction or OCR support. Embedded images are also stored as compressed visual previews.
 - Legacy DOC/PPT files must be converted to DOCX/PPTX.
 
 ## 6. Configure optional Google Drive access
