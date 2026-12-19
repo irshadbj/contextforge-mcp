@@ -173,7 +173,7 @@ async function hashPassword(password:string) {
 }
 async function verifyPassword(env:Env,password:string) {
   const saved=await getSetting(env,"dashboard_password_hash");
-  if(!saved) return Boolean(env.DASHBOARD_PASSWORD)&&password===env.DASHBOARD_PASSWORD;
+  if(!saved) return password===(env.DASHBOARD_PASSWORD||"admin");
   const [salt,expected]=saved.split(".");
   if(!salt||!expected) return false;
   const material=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);
@@ -480,6 +480,8 @@ function createMcpServer(env:Env,writable=false) {
 }
 async function upload(request:Request,env:Env,requestId:string) {
   if(!await session(request,env)) return errorResponse("Your session has expired or is not valid.",401,requestId,"AUTHENTICATION_REQUIRED","Sign in again, then repeat the operation.");
+  const mustChangeDashboardPassword=!(await getSetting(env,"dashboard_password_hash"));
+  if(mustChangeDashboardPassword&&!((path==="/api/settings"&&request.method==="GET")||(path==="/api/settings/password"&&request.method==="POST"))) return errorResponse("You must change the default dashboard password before using ContextForge.",428,requestId,"PASSWORD_CHANGE_REQUIRED","Open Dashboard Settings and set a new password.");
   const body=await request.json().catch(()=>null) as {file_name?:string;file_size_bytes?:number;collection?:string;checksum?:string;description?:string}|null;
   if(!body||typeof body.file_name!=="string"||!body.file_name.trim()) return errorResponse("A file name is required.",400,requestId,"FILE_NAME_REQUIRED","Choose a supported file and try again.");
   const fileName=body.file_name.trim().slice(0,180);
@@ -501,11 +503,11 @@ async function upload(request:Request,env:Env,requestId:string) {
   return json({document,message:"Document details saved. The original file stayed in your browser; only extracted text will be sent to ContextForge."},201);
 }
 async function api(request:Request,env:Env,path:string,requestId:string) {
-  if(path==="/api/session"&&request.method==="GET") return json({authenticated:await session(request,env)});
+  if(path==="/api/session"&&request.method==="GET") { const authenticated=await session(request,env); return json({authenticated,must_change_password:authenticated&&!(await getSetting(env,"dashboard_password_hash"))}); }
   if(path==="/api/session"&&request.method==="POST") {
     const body=await request.json().catch(()=>null) as {password?:string}|null;
     if(!body||typeof body.password!=="string"||!await verifyPassword(env,body.password)) return errorResponse("The password is incorrect or dashboard authentication is not configured.",401,requestId,"LOGIN_FAILED","Verify the dashboard password or reset the Worker secret.");
-    return new Response(JSON.stringify({authenticated:true}),{headers:{"content-type":"application/json","set-cookie":await makeSession(env)}});
+    return new Response(JSON.stringify({authenticated:true,must_change_password:!(await getSetting(env,"dashboard_password_hash"))}),{headers:{"content-type":"application/json","cache-control":"no-store","set-cookie":await makeSession(env)}});
   }
   if(path==="/api/session"&&request.method==="DELETE") return new Response(JSON.stringify({authenticated:false}),{headers:{"content-type":"application/json","set-cookie":sessionCookie("",0)}});
   if(!await session(request,env)) return errorResponse("Your session has expired or is not valid.",401,requestId,"AUTHENTICATION_REQUIRED","Sign in again, then repeat the operation.");
